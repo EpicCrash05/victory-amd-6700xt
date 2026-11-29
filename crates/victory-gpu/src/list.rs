@@ -2328,9 +2328,58 @@ pub(crate) fn group_narrow() -> bool {
 /// whose wait [`group_narrow`] left out.
 static GROUP_STATS: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
+/// The group calls that need a wait by their scopes, or'ed per call
+/// (sync before, sync after, access before, access after), with
+/// `VICTORY_GROUP_CENSUS=1`: which waits the title asks for.
+static GROUP_CENSUS: std::sync::Mutex<Option<std::collections::HashMap<[u32; 4], u64>>> = std::sync::Mutex::new(None);
+
+fn group_census() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_CENSUS").is_some_and(|v| v == "1"))
+}
+
+/// The raw scopes of the `count` groups at `groups`, or'ed ([`GROUP_CENSUS`]).
+fn note_census(count: u32, groups: *const u8) {
+    let mut s = [0u32; 4];
+    for g in 0..count as usize {
+        // SAFETY: as in `groups_need_wait`, which checked the layout first.
+        let (kind, n, items) = unsafe {
+            let at = groups.add(g * 16);
+            (at.cast::<u32>().read_unaligned(), at.add(4).cast::<u32>().read_unaligned(), at.add(8).cast::<*const u8>().read_unaligned())
+        };
+        let size = match kind {
+            0 => 16,
+            1 => 64,
+            _ => 40,
+        };
+        for b in 0..n as usize {
+            for (k, word) in s.iter_mut().enumerate() {
+                // SAFETY: as above.
+                *word |= unsafe { items.add(b * size + 4 * k).cast::<u32>().read_unaligned() };
+            }
+        }
+    }
+    *GROUP_CENSUS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).entry(s).or_default() += 1;
+}
+
 /// [`GROUP_STATS`], per frame, and the access bits seen; they are reset.
 pub(crate) fn take_group_stats(frames: f64) -> String {
     use std::sync::atomic::Ordering::Relaxed;
+    if group_census() {
+        let census = GROUP_CENSUS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        let mut census: Vec<_> = census.into_iter().collect();
+        census.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+        for (s, n) in census.into_iter().take(14) {
+            tracing::info!(
+                "barrier group census: {:.1} a frame with sync {:#x} -> {:#x}, access {:#x} -> {:#x}",
+                n as f64 / frames,
+                s[0],
+                s[1],
+                s[2],
+                s[3]
+            );
+        }
+    }
     let v: Vec<u64> = GROUP_STATS.iter().map(|c| c.swap(0, Relaxed)).collect();
     format!(
         "barrier group calls per frame: {:.0} looked into, {:.0} read as the PC's layout, {:.0} following no write{}; barriers {:.0} global, {:.0} texture, {:.0} buffer; access before seen {:#x}; {:.0} whose wait a host transition orders{}",
@@ -2422,6 +2471,9 @@ pub(crate) fn groups_need_wait(count: u32, groups: *const u8) -> bool {
         if group_narrow() {
             return false;
         }
+    }
+    if writes && group_census() {
+        note_census(count, groups);
     }
     writes || !group_skip()
 }

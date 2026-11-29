@@ -90,6 +90,18 @@ struct Dyn {
     dirty: u64,
     built: u64,
     result: Option<(ID3D12Resource, u64)>,
+    /// In-place refits since its last full build ([`refits`]); 0 also when the result cannot be refit.
+    refits: u32,
+}
+
+/// Refits of a dynamic bottom level between full builds (`VICTORY_HWRT_REFITS`, 30 by default; 0: always
+/// a full build, as before). A refit moves the vertices of a structure built with updates allowed and
+/// keeps its tree: much cheaper than a build, and the mirror's dynamic builds were most of its cost (the
+/// mirror cost 9.9 -> 8.3 fps, runs hw60-hw63); the tree degrades as the mesh deforms, so it is built anew
+/// every so often.
+fn refits() -> u32 {
+    static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_HWRT_REFITS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(30))
 }
 
 /// A slice of the gather ring.
@@ -256,6 +268,7 @@ struct Stats {
     forgotten: u64,
     dynamic_builds: u64,
     dynamic_gathered: u64,
+    dynamic_refits: u64,
 }
 
 // SAFETY: the mapping is of memory the mirror owns; all access is under the memory module's mutex.
@@ -359,7 +372,7 @@ impl Mirror {
                             && first + u64::from(triangles) * 64 <= boxes
                             && boxes <= first + u64::from(triangles) * 64 + 128;
                         if fits {
-                            self.dynamic.insert(address, Dyn { triangles, first, k: [0; 3], once: false, dirty: frame, built: 0, result: None });
+                            self.dynamic.insert(address, Dyn { triangles, first, k: [0; 3], once: false, dirty: frame, built: 0, result: None, refits: 0 });
                         } else {
                             self.rejected.insert(address);
                         }
@@ -376,7 +389,7 @@ impl Mirror {
                     if place(address, *len).is_none() && parts() & 4 != 0 {
                         // Split across arena places: built once from its gathered pages, as dynamic ones are.
                         self.stats.split += 1;
-                        self.dynamic.insert(address, Dyn { triangles, first, k: scale_bits(h), once: true, dirty: frame, built: 0, result: None });
+                        self.dynamic.insert(address, Dyn { triangles, first, k: scale_bits(h), once: true, dirty: frame, built: 0, result: None, refits: 0 });
                         continue;
                     }
                     self.ready.push((address, *len, triangles, first, scale_bits(h)));
@@ -746,9 +759,10 @@ impl Mirror {
                         },
                     },
                 };
-                let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+                let allow = if refits() > 0 { D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE } else { Default::default() };
+                let mut inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
                     Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD,
+                    Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD | allow,
                     NumDescs: 1,
                     DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
                     Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: &geometry },
@@ -760,6 +774,15 @@ impl Mirror {
                 }
                 let size = info.ResultDataMaxSizeInBytes.next_multiple_of(256);
                 let reuse = self.dynamic[&address].result.as_ref().is_some_and(|r| r.1 >= size);
+                // A refit: the structure there was built with updates allowed from this many triangles
+                // (the vertices only move), and not refit too often since its last build.
+                let refit = reuse && {
+                    let d = &self.dynamic[&address];
+                    d.refits > 0 && d.refits <= refits() && info.UpdateScratchDataSizeInBytes <= SCRATCH
+                };
+                if refit {
+                    inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+                }
                 if !reuse {
                     let Some(made) = structure_buffer(device, size) else { continue };
                     if let Some(old) = self.dynamic.get_mut(&address).and_then(|d| d.result.replace((made, size))) {
@@ -785,7 +808,7 @@ impl Mirror {
                     &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
                         DestAccelerationStructureData: dest.GetGPUVirtualAddress(),
                         Inputs: inputs,
-                        SourceAccelerationStructureData: 0,
+                        SourceAccelerationStructureData: if refit { dest.GetGPUVirtualAddress() } else { 0 },
                         ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
                     },
                     None,
@@ -798,8 +821,14 @@ impl Mirror {
                 list.keep(&dest);
                 if let Some(d) = self.dynamic.get_mut(&address) {
                     d.built = frame;
+                    // (1 after a full build with updates allowed: the next may refit)
+                    d.refits = if refits() == 0 { 0 } else if refit { d.refits + 1 } else { 1 };
                 }
-                self.stats.dynamic_builds += 1;
+                if refit {
+                    self.stats.dynamic_refits += 1;
+                } else {
+                    self.stats.dynamic_builds += 1;
+                }
                 n += 1;
             }
             if n > 0 {
@@ -913,7 +942,7 @@ impl Mirror {
             "hardware ray-tracing mirror (VICTORY_HWRT=1): {} bottom levels built ({} triangles, {} MB of {} MB); since the \
              start {} headers asked, {} read, {} builds ({} triangles); skipped: {} not in one piece, {} not unpacked, {} too big, \
              {} over the memory limit; {} waiting, {} read and not built yet; top levels made {} ({} could not be); {} forgotten (their structures gone); \
-             dynamic bottom levels {} known ({} views not one), {} builds ({} from gathered pages)",
+             dynamic bottom levels {} known ({} views not one), {} builds ({} from gathered pages), {} refits (VICTORY_HWRT_REFITS)",
             self.built.len(),
             triangles,
             bytes >> 20,
@@ -934,7 +963,8 @@ impl Mirror {
             self.dynamic.len(),
             self.rejected.len(),
             s.dynamic_builds,
-            s.dynamic_gathered
+            s.dynamic_gathered,
+            s.dynamic_refits
         ))
     }
 }

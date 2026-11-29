@@ -168,6 +168,9 @@ thread_local! {
     /// While a stage's tables are walked (`State::tables`): whether that
     /// stage's shader can store to buffers (`Translated::stores`).
     static STORES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// While a stage's tables are walked: whether every buffer store of that
+    /// stage's shader sets write marks (`victory_shader::emit::SLOT_MARKS`).
+    static MARKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While `State::early_textures` runs the texture pass: the
     /// milliseconds and the bytes that run may take, in place of the
     /// pass's own per frame.
@@ -382,6 +385,12 @@ fn quiet_waits() -> bool {
 /// Full waits left out since the last frame line ([`quiet_waits`]; counted
 /// with the switch off too, as the waits it would leave out).
 pub(crate) static QUIET_LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the stage whose tables are walked now sets write marks for all
+/// its buffer stores (`crate::shadow::Shadow::gpu_writes`).
+pub(crate) fn marked_now() -> bool {
+    MARKED.get()
+}
 
 /// The records clamped by the pass opened last ([`batches`]).
 struct Batch {
@@ -1932,6 +1941,7 @@ impl State {
         for (i, stage) in p.stages.iter().enumerate() {
             let t = stage.translated();
             STORES.set(t.stores);
+            MARKED.set(victory_shader::emit::write_marks() && !t.host.unmarked_writes);
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
@@ -1966,6 +1976,7 @@ impl State {
                 times::since(times::TABLES, tabling);
             }
             STORES.set(true);
+            MARKED.set(false);
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!("a draw whose descriptor table found no free slots is dropped");
                 return false;
@@ -2083,6 +2094,26 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && slot == victory_shader::emit::SLOT_VIEW_TABLE {
+                        // Ours: the views' title addresses, for write marks;
+                        // the table alone, without the heap pass.
+                        match self.heap_table(list) {
+                            // SAFETY: an open list; the table lives as long
+                            // as the heap the list holds.
+                            Some(gpu) => unsafe {
+                                if compute {
+                                    l.SetComputeRootShaderResourceView(param, gpu);
+                                } else {
+                                    l.SetGraphicsRootShaderResourceView(param, gpu);
+                                }
+                            },
+                            None => {
+                                once!("a shader marks its writes with no view heap set: the draw is dropped");
+                                return false;
+                            }
+                        }
+                        continue;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_STRIDES {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
@@ -2158,6 +2189,22 @@ impl State {
                             } else {
                                 l.SetGraphicsRootUnorderedAccessView(param, m.faults);
                             }
+                        }
+                    }
+                    continue;
+                }
+                if slot == victory_shader::emit::SLOT_MARKS {
+                    // Ours: the bitmap of title pages shaders wrote.
+                    let Some(gpu) = crate::host::marks_gpu() else {
+                        once!("no bitmap for write marks: the draw is dropped");
+                        return false;
+                    };
+                    // SAFETY: an open list; the bitmap lives as long as the process.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootUnorderedAccessView(param, gpu);
+                        } else {
+                            l.SetGraphicsRootUnorderedAccessView(param, gpu);
                         }
                     }
                     continue;
@@ -2501,6 +2548,26 @@ impl State {
     /// writes through a picked unordered access view stays in the host
     /// copy. A list refreshes them where it first runs such a shader;
     /// title writes recorded later in the same list are not seen.
+    /// The table of the views' strides and title addresses of the view heap
+    /// set, held by `list` (write marks: no heap pass).
+    fn heap_table(&self, list: &HostList) -> Option<u64> {
+        let heap = self
+            .heaps
+            .iter()
+            .filter(|&&h| h != 0)
+            .map(|&h| crate::descriptor::heap(h as This))
+            .find(|h| !h.samplers())?;
+        let host = heap.host()?;
+        let gpu = host.strides_gpu()?;
+        const ONCE: usize = usize::MAX - 0x5f;
+        if list.first_use(ONCE)
+            && let Some(buffer) = host.strides_buffer()
+        {
+            list.keep(buffer);
+        }
+        Some(gpu)
+    }
+
     fn heap_buffers(&self, list: &HostList) -> Option<u64> {
         let heap = self
             .heaps

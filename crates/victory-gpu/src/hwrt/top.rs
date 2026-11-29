@@ -84,10 +84,28 @@ void main(uint3 id : SV_DispatchThreadID) {
     descs.Store4(o + 0, asuint(m0));
     descs.Store4(o + 16, asuint(m1));
     descs.Store4(o + 32, asuint(m2));
+    // A record whose matrix has no usable inverse (a hidden object's zero scale, a record not written yet):
+    // NaN, infinite or enormous instance bounds make the card's traversal undefined (a top level whose walk
+    // never ends: the device hung 41-192 s into every traced run, hw49-hw54). Such an instance is left out
+    // whole: no bottom level, an identity transform.
+    float det = dot(w0.xyz, cross(w1.xyz, w2.xyz));
+    float4 lim = float4(1e7, 1e7, 1e7, 1e9);
+    bool sane = abs(det) > 1e-18 && abs(det) < 1e18
+        && all(abs(m0) < lim) && all(abs(m1) < lim) && all(abs(m2) < lim)
+        && all(m0 == m0) && all(m1 == m1) && all(m2 == m2);
+    if (!sane) {
+        va = uint2(0, 0);
+        m0 = float4(1, 0, 0, 0); m1 = float4(0, 1, 0, 0); m2 = float4(0, 0, 1, 0);
+        descs.Store4(o + 0, asuint(m0));
+        descs.Store4(o + 16, asuint(m1));
+        descs.Store4(o + 32, asuint(m2));
+    }
     // InstanceID: the record's index (13 bits) and the bottom level's triangle nodes' offset / 64 (11 bits);
     // an instance either does not fit is not hit. Flags: triangle culling off (1).
     uint tri64 = tri_first >> 6;
     uint mask = ((va.x | va.y) != 0 && i < 8192 && tri64 < 2048) ? 0xFFu : 0u;
+    // (An instance not hit has no bottom level either: no bounds of it in the top level.)
+    if (mask == 0u) va = uint2(0, 0);
     descs.Store4(o + 48, uint4((i & 0x1FFFu) | (tri64 << 13) | (mask << 24), 1u << 24, va.x, va.y));
 }
 "#;
@@ -147,7 +165,12 @@ fn make(device: &ID3D12Device) -> windows::core::Result<Converter> {
 pub(super) fn inputs(descs: u64) -> D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
         Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        Flags: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+        // Built anew several times a frame: a fast build (`VICTORY_HWRT_TOP_TRACE=1`: a fast trace, as before).
+        Flags: if std::env::var_os("VICTORY_HWRT_TOP_TRACE").is_some_and(|v| v == "1") {
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+        } else {
+            D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+        },
         NumDescs: CAPACITY,
         DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
         Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { InstanceDescs: descs },

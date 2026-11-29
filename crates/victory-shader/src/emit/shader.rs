@@ -71,6 +71,19 @@ pub const SLOT_TLAS: u8 = 252;
 /// The root SRV `t<SLOT_TLAS_INFO>`: four dwords about it: whether there is one, nothing, nothing, and the
 /// byte offset of the title top level's instance records.
 pub const SLOT_TLAS_INFO: u8 = 251;
+/// Write marks (`VICTORY_WRITE_MARKS=1`, [`super::write_marks`]): the root SRV
+/// `t<SLOT_VIEW_TABLE>` in [`ROOT_CBV_SPACE`] is the [`SLOT_STRIDES`] buffer
+/// again, for its [`VIEW_ADDRESSES`] (without what `SLOT_STRIDES` asks of the
+/// host: every buffer view of the heap ready). A store or atomic through a
+/// buffer view picked from the heap sets, in the root UAV `u<SLOT_MARKS>`, the
+/// bit of each 64 KiB title page it may touch (bit `page % MARK_BITS`). Bits
+/// are never cleared: the host's compare of a copy in the card's memory skips
+/// the pieces no shader ever marked (`victory-gpu` `CARD_COMPARE`).
+pub const SLOT_VIEW_TABLE: u8 = 250;
+/// See [`SLOT_VIEW_TABLE`].
+pub const SLOT_MARKS: u8 = 249;
+/// Bits of the [`SLOT_MARKS`] bitmap: 64 KiB pages of 4 TiB of title address space.
+pub const MARK_BITS: u32 = 1 << 26;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
 pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address

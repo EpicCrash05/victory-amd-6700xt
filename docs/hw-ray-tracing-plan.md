@@ -1,4 +1,4 @@
-# Hardware ray tracing for the title's traces (branch `hardware-rt`)
+# Hardware ray tracing for the title's traces (fork `I:\Claude\VIctory-hwrt`)
 
 Status: design, 2026-11-28. Nothing built yet in this fork beyond the copy.
 
@@ -307,3 +307,23 @@ buffer per title top level, not one shared), and the info buffer (tlas address, 
   (promoted from COMMON). The same message came at the crash of hw43. It may or may not be the cause.
 - `Top::{gather, descs, scratch}` are left over and unused since the sets. `record_check` still reads
   `top.descs`, so the trace check needs moving to the set's descriptions.
+## Phase 2, 2026-11-29 afternoon (runs hw60-hw65, ht0-ht3)
+
+- **The hang found**: the instance converter (`hwrt/top.rs`) gave a record whose world-to-node matrix has no usable
+  inverse (a hidden object's zero scale, a record not written yet) NaN, infinite or enormous transforms, with a
+  bottom level and a full mask. Such bounds make the card's traversal undefined. Now such an instance is left out
+  whole (no bottom level, an identity transform), and every instance with mask 0 has no bottom level. Shortcut runs
+  (`VICTORY_HWRT_SHORTCUT=f22a76fcb967ee59`): before, 6 of 6 hung 41-192 s in; after, hw60, hw62, hw65 ran four
+  minutes each. (Timing runs with the shortcut, which run each list alone, still crashed twice: ht2 152 s, ht3 41 s.
+  A mirror-only run hung once in a structure build, hw61, and not on the repeat, hw63.)
+- Dynamic bottom levels are refit in place (built with updates allowed; `VICTORY_HWRT_REFITS`, 30 refits between
+  builds; 0: always built): 8,462 refits against 4,633 builds in hw65. Top levels are built for a fast build
+  (`VICTORY_HWRT_TOP_TRACE=1`: fast trace, as before). hw65 8.3 fps against 7.6-8.0.
+- **What it is worth, card time per frame (timing runs, Series X 1440p, ray tracing)**: no mirror 59.6 ms (ht0); the
+  mirror alone 95.5 (ht1); mirror and shortcut 68.8 (ht2). The screen-probe tracer f22a76fc: 4.2 ms with no mirror,
+  26.8 with the mirror (not traced by the card), 6.6 traced by the card. So the mirror makes the emulated walkers
+  about six times slower (where the title's ray-tracing memory lies with it on, not found yet), and the card's own
+  tracing is slower than the emulated walk without the mirror. Normal runs agree: no mirror 9.9 fps, mirror 8.3,
+  shortcut 7.6-8.3.
+- On the RX 6700 XT the shortcut is not a gain as things stand. The way it could be: find what the mirror does to
+  the walkers' memory (6x), then compare the card's tracing against the 4.2 ms emulated walk again.
