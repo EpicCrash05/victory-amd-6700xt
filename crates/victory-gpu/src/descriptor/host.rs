@@ -4067,7 +4067,37 @@ fn buffer_view_ok(format: DXGI_FORMAT, first: u64, count: u32, stride: u32, raw:
 /// Raw twins ([`raw_twins`]) made since the last frame line, and those of them that
 /// do not begin on 16 bytes, as a raw view must ([`move_raw`]), and those of
 /// these that could not be moved there (null).
-pub(crate) static TWINS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+pub(crate) static TWINS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Whether raw twins of buffer views that do not begin on 16 bytes, but on a
+/// dword, are moved there in their descriptor ([`move_raw`], off by default;
+/// `VICTORY_TWIN_EXACT=1` on every card, `=0` nowhere: a null view, as
+/// before, unless [`move_raw`] can move a staged one). Read once.
+///
+/// D3D12 asks raw views to begin on 16 bytes; AMD's hardware and RADV read a
+/// raw buffer from any dword. Other cards wait for a run of the title shot
+/// with the debug layer and no device removed. Null, such a twin read
+/// zeros: the tree culling (`InstanceCulling:CS_Tree_BatchCull`) runs in two dispatches a frame, and
+/// the second one's batch list begins right after the first one's 4-byte
+/// entries, so in every frame whose split left it off 16 bytes the second
+/// dispatch read a list of zeros and its trees were not drawn: whole trees
+/// and palms dropped out for single frames while the camera moved (the
+/// "Just Like Paradise" title shot, frames 1 and 2 of capture title3; up to
+/// 1,000 such twins a frame in play). With the twins exact: 0 flicker frames
+/// (run titleTX).
+fn twin_exact(device: &ID3D12Device) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_TWIN_EXACT").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        // Off by default: on this driver (RX 6700 XT, Windows) the slot's
+        // bytes are not the descriptor, so no twin is moved (run fk6).
+        _ => {
+            let _ = device;
+            false
+        }
+    })
+}
 
 /// Moves the raw view at `at`, a slot of our heaps the card does not see,
 /// which shows `bytes` from `start` on (GPU address), `by` bytes on: for a
@@ -4083,11 +4113,22 @@ pub(crate) fn move_raw(at: D3D12_CPU_DESCRIPTOR_HANDLE, start: u64, bytes: u32, 
     }
     let mut words = [0u8; 16];
     if !crate::host::read_into(at.ptr as *const u8, &mut words) {
+        once!("a raw twin's descriptor could not be read where its handle points: not moved (null)");
         return false;
     }
     let word = |i: usize| u32::from_le_bytes([words[4 * i], words[4 * i + 1], words[4 * i + 2], words[4 * i + 3]]);
     let address = u64::from(word(0)) | u64::from(word(1)) << 32;
     if address != start || word(2) != bytes || start >> 48 != 0 {
+        static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+            tracing::info!(
+                start = format_args!("{start:#x}"),
+                bytes,
+                by,
+                words = format_args!("{:08x} {:08x} {:08x} {:08x}", word(0), word(1), word(2), word(3)),
+                "a raw twin's descriptor is not the address, bytes and flags looked for: not moved (null)"
+            );
+        }
         return false;
     }
     let moved = start + u64::from(by);
@@ -4219,9 +4260,21 @@ fn buffer_srv(
                     .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
                 shadow.buffer.GetGPUVirtualAddress() + first * 4
             };
-            if by > 0 && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr) && move_raw(twin, start, count.saturating_mul(4), by)) {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
+            if by > 0 {
+                // The view made on 16 bytes, as D3D12 asks (a raw view made
+                // from the view's own dword is an invalid call that removes
+                // the device on Windows: 0x887A0001, runs fk1-fk4), moved
+                // `by` bytes on in its descriptor ([`move_raw`]); in any slot
+                // of ours with [`twin_exact`], not only a staged one.
+                let staged_here = staged(false, 1).is_some_and(|s| s.ptr == twin.ptr);
+                if (staged_here || twin_exact(&host.device)) && move_raw(twin, start, count.saturating_mul(4), by) {
+                    if !staged_here {
+                        TWINS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    null_buffer_view(twin);
+                }
             }
         } else {
             null_buffer_view(twin);
@@ -4343,9 +4396,21 @@ fn buffer_uav(
                     .CreateUnorderedAccessView(&shadow.buffer, None::<&ID3D12Resource>, Some(&desc), twin);
                 shadow.buffer.GetGPUVirtualAddress() + first * 4
             };
-            if by > 0 && !(staged(false, 1).is_some_and(|s| s.ptr == twin.ptr) && move_raw(twin, start, count.saturating_mul(4), by)) {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
+            if by > 0 {
+                // The view made on 16 bytes, as D3D12 asks (a raw view made
+                // from the view's own dword is an invalid call that removes
+                // the device on Windows: 0x887A0001, runs fk1-fk4), moved
+                // `by` bytes on in its descriptor ([`move_raw`]); in any slot
+                // of ours with [`twin_exact`], not only a staged one.
+                let staged_here = staged(false, 1).is_some_and(|s| s.ptr == twin.ptr);
+                if (staged_here || twin_exact(&host.device)) && move_raw(twin, start, count.saturating_mul(4), by) {
+                    if !staged_here {
+                        TWINS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                } else {
+                    TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    null_buffer_view(twin);
+                }
             }
         } else {
             null_buffer_view(twin);

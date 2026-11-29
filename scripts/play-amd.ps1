@@ -104,7 +104,12 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # Without ray tracing (Series S) 160 had 1 such frame in 4 minutes, as 48 did, at 23.3 fps against 17.5.
 # Then 64 (runs rtx16-17): none either, 11.3 and 9.9 fps against 9.2-9.9 with 48.
 # Series S with ray tracing (run rts3): 64 had 1 such frame, as 160 did (rts2), at 12.2 fps against 16-18: for Series X only.
-if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
+# 2026-11-29 afternoon: card steps learn where the title writes after sending (VICTORY_CARD_STEPS_LEARN, from
+# AvatarManz #434): the artifacts' cause. Main tree run fk8: 160 lists, no artifact frame, 10.4 fps against
+# 7.8-9.2 at 64. It costs elsewhere (Series S without ray tracing 22.0 -> 17.4 fps), so only here.
+if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
+    if ($More['VICTORY_CARD_STEPS_LEARN'] -eq '0') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
+} else { $settings.VICTORY_CARD_STEPS_LEARN = '0' }
 if ($NoAmbient) { $settings.VICTORY_AMBIENT = '0' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 if ($ShowSettings) { $settings.GetEnumerator() | Sort-Object Name | Format-Table -AutoSize | Out-String | Write-Host; "console: $Console"; return }

@@ -132,6 +132,7 @@ fn build() -> [u8; 32] {
             "VICTORY_HWRT_MISS_ONLY",
             "VICTORY_SMEM_UNIFORM",
             "VICTORY_WIDE_ALL",
+            "VICTORY_EARLY_DEPTH",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
