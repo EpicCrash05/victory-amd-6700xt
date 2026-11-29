@@ -646,17 +646,67 @@ fn bury_lag() -> u64 {
 /// those is dropped a little later than it could be.
 fn bury(finished: u64) {
     let finished = finished.saturating_sub(bury_lag());
+    let mut all: Vec<(u64, Retired)> = Vec::new();
     for part in &RETIRED {
-        let done: Vec<(u64, Retired)> = {
-            let mut retired = part.lock().unwrap_or_else(|e| e.into_inner());
-            let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-            if n == 0 {
-                continue;
-            }
-            retired.drain(..n).collect()
-        };
-        drop(done);
+        let mut retired = part.lock().unwrap_or_else(|e| e.into_inner());
+        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
+        if n == 0 {
+            continue;
+        }
+        all.extend(retired.drain(..n));
     }
+    if !all.is_empty() {
+        drop_aside(all);
+    }
+}
+
+/// Whether what [`bury`] lets go is dropped on a thread of its own (on
+/// unless `VICTORY_BURY_THREAD=0`), not on the thread that found a
+/// submission finished: the relay's, or the one sending. Destroying D3D12
+/// objects can take the driver long (MahanYTT/VIctory-MA eb515fa2: 8-14 ms a
+/// frame of the relay and stalls of ~0.7 s there).
+fn bury_thread() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BURY_THREAD").is_none_or(|v| v != "0"))
+}
+
+/// Drops `done` on the `victory-bury` thread ([`bury_thread`]); here when
+/// that is off, did not start, or has 64 batches waiting already.
+fn drop_aside(done: Vec<(u64, Retired)>) {
+    type Batches = std::collections::VecDeque<Vec<(u64, Retired)>>;
+    static QUEUE: (Mutex<Batches>, std::sync::Condvar) = (Mutex::new(std::collections::VecDeque::new()), std::sync::Condvar::new());
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    if cfg!(test) || !bury_thread() {
+        drop(done);
+        return;
+    }
+    let started = *STARTED.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("victory-bury".into())
+            .spawn(|| {
+                let (lock, ready) = &QUEUE;
+                loop {
+                    let batch = {
+                        let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while queue.is_empty() {
+                            queue = ready.wait(queue).unwrap_or_else(|e| e.into_inner());
+                        }
+                        queue.pop_front()
+                    };
+                    drop(batch);
+                }
+            })
+            .is_ok()
+    });
+    let (lock, ready) = &QUEUE;
+    let mut queue = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if !started || queue.len() >= 64 {
+        drop(queue);
+        drop(done);
+        return;
+    }
+    queue.push_back(done);
+    ready.notify_one();
 }
 
 /// Objects [`retire`] dropped at once (no submission was running) and

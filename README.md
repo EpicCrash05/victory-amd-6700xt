@@ -77,7 +77,15 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 17:51 US Eastern)
+### 2026-11-29 (last updated 18:21 US Eastern)
+
+- **Ports from a survey of the other forks.** The 1,030 active forks of
+  Marvisak/VIctory and the VIctory repos search finds were read commit by
+  commit; three changes that apply here were taken. Write faults ask about one
+  page instead of a whole memory region, refresh compares use AVX2 everywhere,
+  and retired objects are destroyed on their own thread. Series S without ray
+  tracing: 25.2 fps (from 23.9-24.8), slowest tenth 18.8, frames over 100 ms
+  74 against 124-130. What was looked at and left out is in the run log.
 
 - **The multi-second freeze at the world's load fixed.** Nearly every run had one
   frame of 4-5.5 s about 45 s in: the title makes ~3,300 small buffers at once,
