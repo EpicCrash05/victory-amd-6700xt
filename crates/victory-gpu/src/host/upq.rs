@@ -120,7 +120,8 @@ fn make_slot(device: &ID3D12Device) -> Option<Slot> {
     }
 }
 
-/// One range: the card side, its offset, the CPU side, the bytes.
+/// One range: the card side, its offset, the CPU side, the bytes. Ranges
+/// are packed in our buffer on 512 bytes (texture footprints need it).
 pub(super) type Range<'a> = (&'a ID3D12Resource, u64, &'a ID3D12Resource, u64);
 
 /// Sends `ranges` (card side, offset, CPU side, bytes; the same offset on
@@ -139,7 +140,7 @@ pub(super) unsafe fn send(
     ranges: &[Range<'_>],
     mut record: impl FnMut(usize, &ID3D12Resource, u64),
 ) -> Option<Slot> {
-    let total: u64 = ranges.iter().map(|r| r.3.next_multiple_of(256)).sum();
+    let total: u64 = ranges.iter().map(|r| r.3.next_multiple_of(512)).sum();
     if total == 0 || total > MOST {
         STATS[3].fetch_add(1, Relaxed);
         return None;
@@ -174,7 +175,7 @@ pub(super) unsafe fn send(
             let mut at = 0u64;
             for &(_, offset, cpu, bytes) in ranges {
                 slot.list.CopyBufferRegion(&bounce, at, cpu, offset, bytes);
-                at += bytes.next_multiple_of(256);
+                at += bytes.next_multiple_of(512);
             }
             slot.list.Close()?;
             q.queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&slot.list)?)]);
@@ -201,7 +202,7 @@ pub(super) unsafe fn send(
     let mut at = 0u64;
     for (i, r) in ranges.iter().enumerate() {
         record(i, &bounce, at);
-        at += r.3.next_multiple_of(256);
+        at += r.3.next_multiple_of(512);
     }
     STATS[0].fetch_add(1, Relaxed);
     STATS[1].fetch_add(ranges.iter().map(|r| r.3).sum::<u64>(), Relaxed);

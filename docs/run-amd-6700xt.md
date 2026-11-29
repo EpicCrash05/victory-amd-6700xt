@@ -946,3 +946,7 @@ after loading in):
   16 fast of 20 processors), the card-steps planner speed-up (#1279; ours plans in ~0.35 ms a frame), card steps
   reading title memory in place (edckis/VIopus ae32f0f7; our refused submissions are the learned pages', not that
   case), and a lock-free signature lookup (ReZOn, measured without gain there).
+- The texture uploads of lists' preludes up on the copy queue first and copied from there in the card's memory
+  (new `VICTORY_TEX_UP_QUEUE=1`, off; as `VICTORY_UP_QUEUE` does for copies in the card's memory; tq1): only 1-5 MB a
+  frame go that way (first uploads already have a copy queue of their own, `VICTORY_UPLOAD_AHEAD`), 24.7 fps against
+  25.2: no gain, left off. The whole survey is in [fork-survey-2026-11-29.md](fork-survey-2026-11-29.md).

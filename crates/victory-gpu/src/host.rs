@@ -2861,6 +2861,9 @@ struct Deferred {
     /// Whether the indirect-work budget is zeroed for this recording (a
     /// step on the CPU, or in the list for the card's copy).
     budget_zeroed: bool,
+    /// Copy-queue slots whose buffer the prelude's texture uploads read
+    /// (`VICTORY_TEX_UP_QUEUE`), back to the queue when the list is reset.
+    up_slots: Vec<upq::Slot>,
     /// The indirect scratch buffer (`HostList::indirect_args`, by its
     /// interface pointer) that a clamp in this recording left readable as
     /// indirect arguments; 0 if none. It stays readable until the next
@@ -2889,6 +2892,9 @@ impl Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        for slot in self.up_slots.drain(..) {
+            upq::give_back(slot);
+        }
         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
         if !self.kept_uploads.is_empty() {
@@ -2902,6 +2908,20 @@ impl Drop for Deferred {
         }
     }
 }
+
+/// Whether the texture uploads of a list's prelude go up on the copy queue
+/// first and are copied from there in the card's memory
+/// (`VICTORY_TEX_UP_QUEUE=1`; off by default), as `upq` does for copies in
+/// the card's memory: in run pa1 ~45 MB a frame went from the PC's memory to
+/// textures on the drawing queue, ~3-4 ms in which it drew nothing.
+fn tex_up_queue() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEX_UP_QUEUE").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line: preludes whose texture uploads went up
+/// on the copy queue, their bytes, and those that went as before.
+static TEX_UP: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Upload buffers of lists reset ([`HostList::upload`] with the card's steps: shared
 /// buffers), by size class (64 KiB << class), for the next lists: each new buffer is a
@@ -8112,6 +8132,39 @@ impl HostList {
         if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
             return None;
         }
+        // The textures' bytes up on the copy queue into a buffer of ours in
+        // the card's memory, now (their staging buffers are written:
+        // `run_deferred`), while the drawing queue still runs what came
+        // before; the drawing queue waits for that copy and the prelude
+        // copies into the textures from there, in the card's memory.
+        let mut bounced: Vec<(ID3D12Resource, u64)> = Vec::new();
+        if tex_up_queue() && !uploads.is_empty() && let Some(host) = host() {
+            let ranges: Vec<upq::Range<'_>> = uploads
+                .iter()
+                .map(|(upload, _)| {
+                    let (buffer, base, bytes) = upload.staged();
+                    (buffer, base, buffer, bytes)
+                })
+                .collect();
+            let mut at = vec![0u64; ranges.len()];
+            let mut to: Option<ID3D12Resource> = None;
+            // SAFETY: live staging buffers holding their bytes; the lists
+            // that read the textures go to the drawing queue.
+            if let Some(slot) = unsafe {
+                upq::send(host, &host.queue, &ranges, |i, bounce, offset| {
+                    at[i] = offset;
+                    to.get_or_insert_with(|| bounce.clone());
+                })
+            } && let Some(to) = to
+            {
+                bounced = at.into_iter().map(|offset| (to.clone(), offset)).collect();
+                TEX_UP[0].fetch_add(1, Ordering::Relaxed);
+                TEX_UP[1].fetch_add(ranges.iter().map(|r| r.3).sum::<u64>(), Ordering::Relaxed);
+                self.deferred().up_slots.push(slot);
+            } else {
+                TEX_UP[2].fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let Some((allocator, list)) = self
             .prelude
             .get_or_init(|| host().and_then(|h| h.make_prelude()))
@@ -8133,8 +8186,8 @@ impl HostList {
                 for (depth, twin, colour) in &syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
-                for (upload, _) in uploads {
-                    upload.record(self, list);
+                for (i, (upload, _)) in uploads.iter().enumerate() {
+                    upload.record(self, list, bounced.get(i).map(|(b, at)| (b, *at)));
                 }
                 if !barriers.is_empty() {
                     list.ResourceBarrier(&barriers);
@@ -10577,6 +10630,15 @@ impl Meter {
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);
+            {
+                let [n, bytes, before] = [0, 1, 2].map(|i| TEX_UP[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                if n + before > 0.0 {
+                    tracing::info!(
+                        "texture uploads of preludes brought up on the copy queue per frame (VICTORY_TEX_UP_QUEUE): {n:.1} preludes, {:.1} MB; {before:.1} as before",
+                        bytes / 1048576.0
+                    );
+                }
+            }
             rec::line(frames);
             stages::line(frames);
             early::line(frames);

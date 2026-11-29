@@ -880,7 +880,16 @@ impl PreludeUpload {
     /// Records `CopyTextureRegion` (and any `texstore` prefill) onto `cmd_list`
     /// (the prelude command list). `self.copy.texture` must already be in
     /// `D3D12_RESOURCE_STATE_COPY_DEST`.
-    pub(crate) fn record(&self, host_list: &HostList, cmd_list: &ID3D12GraphicsCommandList) {
+    /// The staging buffer's bytes: the buffer, where in it they begin, and
+    /// how many (the footprints count from the beginning).
+    pub(crate) fn staged(&self) -> (&ID3D12Resource, u64, u64) {
+        (&self.staging.buffer, self.staging.base, self.staging.bytes)
+    }
+
+    /// `from`: a copy of [`PreludeUpload::staged`]'s bytes, in the card's
+    /// memory, and where in it they begin (`VICTORY_TEX_UP_QUEUE`); `None`:
+    /// from the staging buffer itself.
+    pub(crate) fn record(&self, host_list: &HostList, cmd_list: &ID3D12GraphicsCommandList, from: Option<(&ID3D12Resource, u64)>) {
         let texture = &self.copy.texture;
         // A host copy made whole from the store (`crate::texstore`): its larger
         // levels, once, before the ones from title memory.
@@ -901,13 +910,14 @@ impl PreludeUpload {
                     SubresourceIndex: self.staging.first - self.staging.level0 + i as u32,
                 },
             };
+            let (source, base) = from.unwrap_or((&self.staging.buffer, self.staging.base));
             let from = D3D12_TEXTURE_COPY_LOCATION {
                 // SAFETY: as above.
-                pResource: unsafe { std::mem::transmute_copy(&self.staging.buffer) },
+                pResource: unsafe { std::mem::transmute_copy(source) },
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                     PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                        Offset: self.staging.base + footprint.Offset,
+                        Offset: base + footprint.Offset,
                         ..*footprint
                     },
                 },
