@@ -23,12 +23,9 @@ param(
     [hashtable]$More = @{},
     # Prints the settings the title would be started with, and starts nothing.
     [switch]$ShowSettings,
-    # Starts nothing either: translates every shader into the cache and has the driver make every pipeline
-    # earlier runs drew with, under these same settings (some of them change the translation, so the cache
-    # only fits runs started with them). A draw whose pipeline is not made yet waits up to half a second a
-    # frame and is then dropped: 177 s of a 24-minute Series S session went to that, in freezes of 100-400 ms
-    # a frame where new places came into view, and what was dropped popped in late. Once after each new build
-    # or driver; later passes only do what is new.
+    # Starts nothing: translates every shader into the cache and has the driver make every pipeline earlier runs
+    # drew with, under these same settings (some change the translation). A draw whose pipeline is not made yet
+    # waits up to half a second a frame and is then dropped: 177 s of a 24-minute session went to that.
     [switch]$Prepare
 )
 $settings = @{
@@ -121,8 +118,8 @@ foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
 if (-not $env:VICTORY_CACHE_DIR) { $env:VICTORY_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'victory-belobug\cache' }
 $Exe = (Resolve-Path $Exe).Path
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml is looked for here
-# victory.exe logs to stderr: under a caller's 'Stop' (the menu) Windows PowerShell 5.1 turns its first log
-# line into a terminating error and the game is stopped at once.
+# victory.exe logs to stderr: under a caller's 'Stop' Windows PowerShell 5.1 turns its first log line into a
+# terminating error and the game is stopped at once.
 $ErrorActionPreference = 'Continue'
 if ($Prepare) {
     $archives = Split-Path $Exe

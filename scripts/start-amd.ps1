@@ -22,37 +22,6 @@ $Relay = -not $NoRelay
 $root = Split-Path $PSScriptRoot -Parent
 Set-Location $root
 
-# What the in-game F1 menu (and Launcher.cmd's menu) saved, over the options given: its VICTORY_MENU_...
-# lines are the launcher's choices, the others switches passed on as they are (an empty value: unset).
-$settingsFile = Join-Path $env:LOCALAPPDATA 'victory-belobug\victory-settings.txt'
-$saved = @{}
-if (Test-Path $settingsFile) {
-    foreach ($line in Get-Content $settingsFile) {
-        if ($line -match '^\s*(VICTORY_\w+)\s*=\s*(.*?)\s*$') { $saved[$Matches[1]] = $Matches[2] }
-    }
-}
-if ($saved.VICTORY_MENU_CONSOLE -in 'series-x', 'series-s') { $Console = $saved.VICTORY_MENU_CONSOLE }
-if ($saved.ContainsKey('VICTORY_MENU_RT')) { $NoRayTracing = [switch]($saved.VICTORY_MENU_RT -eq '0') }
-if ($saved.ContainsKey('VICTORY_MENU_RELAY')) { $Relay = $saved.VICTORY_MENU_RELAY -ne '0' }
-# The picture: what -More asked, unless the menu chose (Series X: 2560x1440 by default; Series S: its own 1080p).
-$output = if ($saved.VICTORY_MENU_OUTPUT) { $saved.VICTORY_MENU_OUTPUT } elseif ($More.VICTORY_OUTPUT -eq '1920x1080') { '1080p' } elseif ($More.VICTORY_OUTPUT -eq '2560x1440' -or $Console -eq 'series-x') { '1440p' } else { '1080p' }
-$scale = if ($saved.VICTORY_MENU_SCALE) { $saved.VICTORY_MENU_SCALE } elseif ($More.VICTORY_RENDER_SCALE) { $More.VICTORY_RENDER_SCALE } else { 'default' }
-if ($saved.ContainsKey('VICTORY_MENU_OUTPUT') -or $saved.ContainsKey('VICTORY_MENU_CONSOLE')) {
-    $More.Remove('VICTORY_OUTPUT')
-    if ($Console -eq 'series-x' -or $output -ne '1080p') { $More.VICTORY_OUTPUT = if ($output -eq '1440p') { '2560x1440' } else { '1920x1080' } }
-}
-$More.Remove('VICTORY_RENDER_SCALE')
-if ($Console -eq 'series-x' -and $scale -ne 'default') { $More.VICTORY_RENDER_SCALE = "$scale" }
-foreach ($k in $saved.Keys) { if ($k -notlike 'VICTORY_MENU_*') { $More[$k] = $saved[$k] } }
-# The choices as they stand, for the F1 menu to show; where it saves; and how it starts the game again.
-$More.VICTORY_MENU_CONSOLE = $Console
-$More.VICTORY_MENU_RT = if ($NoRayTracing) { '0' } else { '1' }
-$More.VICTORY_MENU_RELAY = if ($Relay) { '1' } else { '0' }
-$More.VICTORY_MENU_OUTPUT = $output
-$More.VICTORY_MENU_SCALE = "$scale"
-$More.VICTORY_MENU_FILE = $settingsFile
-$More.VICTORY_MENU_PLAY = $PSCommandPath
-
 # Where the title is: [paths].game_dir in victory.toml, or VICTORY_GAME_DIR.
 $gameDir = $env:VICTORY_GAME_DIR
 if (-not $gameDir -and (Test-Path victory.toml)) {

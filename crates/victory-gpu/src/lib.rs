@@ -15,10 +15,6 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
-/// Whether the F1 settings menu is shown (`host::menu`): the input module gives the title no keyboard
-/// while it is.
-pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 #[cfg(windows)]
 mod ambient;
 #[cfg(windows)]
@@ -93,6 +89,8 @@ mod sampler;
 pub mod shader_cache;
 #[cfg(windows)]
 mod memory;
+#[cfg(windows)]
+mod hwrt;
 #[cfg(windows)]
 mod shadow;
 #[cfg(windows)]

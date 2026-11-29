@@ -1711,9 +1711,9 @@ fn effects(
             // The ray walkers' last page (`emit::bvh_page`), carried in three
             // hidden VGPRs above the program's own.
             if name.starts_with("image_bvh")
-                && let Some(h) = crate::emit::bvh_page_regs(vgprs)
+                && let Some((h, n)) = crate::emit::bvh_hidden_regs(vgprs)
             {
-                for k in 0..3 {
+                for k in 0..n {
                     r.push(Reg::V(h + k));
                     w.push(Reg::V(h + k));
                 }

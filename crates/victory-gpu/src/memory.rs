@@ -179,10 +179,28 @@ struct Memory {
     /// Pages asked for this frame that are not the title's memory.
     refused: std::collections::HashSet<u64>,
     stats: Stats,
+    /// What the title's ray-tracing structures amount to (docs\hw-ray-tracing-plan.md, phase 0).
+    inventory: Inventory,
+    /// The host's DXR structures mirroring the title's (`crate::hwrt`, `VICTORY_HWRT=1`).
+    mirror: crate::hwrt::Mirror,
     #[cfg(feature = "diagnostics")]
     dump: dump::Dump,
     #[cfg(feature = "diagnostics")]
     trace: trace::Trace,
+}
+
+/// The title's ray-tracing structures since the start (docs\hw-ray-tracing-plan.md, phase 0): the
+/// static bottom levels unpacked (their 64-byte headers: element count in dword 3), the top-level
+/// builds seen in upload memory, the instances they name, and the distinct bottom levels named.
+#[derive(Default)]
+struct Inventory {
+    bottoms: u64,
+    bottom_bytes: u64,
+    bottom_elements: u64,
+    tops: u64,
+    instances: u64,
+    most_instances: u64,
+    named: std::collections::HashSet<u64>,
 }
 
 /// Since the last report.
@@ -215,6 +233,10 @@ static MEMORY: Mutex<Option<Memory>> = Mutex::new(None);
 pub(crate) struct Ready {
     pub(crate) directory: u64,
     pub(crate) faults: u64,
+    /// The mirror's top level for a walking dispatch and the walkers' info buffer (`crate::hwrt`; a null
+    /// structure and a zeroed buffer when there is none: the walk is emulated as before).
+    pub(crate) tlas: u64,
+    pub(crate) tlas_info: u64,
     /// The view heap slot of the null view; copy `n`'s view is `n` further.
     pub(crate) base: u32,
 }
@@ -254,6 +276,8 @@ impl Memory {
             frame: u64::MAX,
             refused: Default::default(),
             stats: Stats::default(),
+            inventory: Inventory::default(),
+            mirror: crate::hwrt::Mirror::default(),
             #[cfg(feature = "diagnostics")]
             dump: Default::default(),
             #[cfg(feature = "diagnostics")]
@@ -413,6 +437,8 @@ impl Memory {
     /// given back.
     fn gone(&mut self, address: u64) {
         let Some(packed) = self.packed.remove(&address) else { return };
+        // (the mirror's copy of it is another structure's from now on: run hw14, triangles past the end)
+        self.mirror.forget(address);
         for page in address / PAGE..=(address + packed.len - 1) / PAGE {
             let Some(held) = self.pages.get_mut(&page) else { continue };
             held.owners = held.owners.saturating_sub(1);
@@ -588,6 +614,13 @@ impl Memory {
         }
         let last = (address + len - 1) / PAGE;
         if !self.packed.contains_key(&address) {
+            // (the inventory: its element count, dword 3 of the 64-byte header)
+            let mut head = [0u32; 16];
+            crate::host::copy_mapped(head.as_mut_ptr().cast(), address as *const u8, 64, false);
+            self.inventory.bottoms += 1;
+            self.inventory.bottom_bytes += len;
+            self.inventory.bottom_elements += u64::from(head[3]);
+            self.mirror.landed(address, len, self.frame);
             self.packed.insert(address, Packed { frame: self.frame, len, header });
             self.packed_order.push(address);
             for page in page..=last {
@@ -714,11 +747,53 @@ impl Memory {
         // it before it recorded the dispatch.
         let words = unsafe { std::slice::from_raw_parts(from as *const u64, len / 8) };
         let mut seen = std::collections::HashSet::new();
+        let mut instances = 0u64;
         for &word in words {
+            if word & 0xFF == 0 && (1 << 32..1 << 37).contains(&word) {
+                // (the inventory: an instance names its bottom level's address in its last 8 bytes)
+                instances += 1;
+                self.inventory.named.insert(word);
+            }
             if word & 0xFF == 0 && (1 << 32..1 << 37).contains(&word) && seen.insert(word / PAGE) && self.map(word / PAGE) {
                 let page = word / PAGE;
                 self.bring(page, page + 1);
             }
+        }
+        // (diagnostics, hw-ray-tracing-plan phase 1c: what the records naming structures look like)
+        static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let mut at = Vec::new();
+        if instances > 0 && SHOWN.load(std::sync::atomic::Ordering::Relaxed) < 8 {
+            for (i, &word) in words.iter().enumerate() {
+                if word & 0xFF == 0 && (1 << 32..1 << 37).contains(&word) {
+                    at.push(i * 8);
+                }
+            }
+        }
+        let mods: std::collections::BTreeMap<usize, usize> = at.iter().fold(Default::default(), |mut m, &o| {
+            *m.entry(o % 64).or_insert(0) += 1;
+            m
+        });
+        // (only blocks whose addresses keep one place in 64 bytes: records of 64 bytes, as instances are)
+        let aligned = mods.values().max().is_some_and(|&n| n * 10 >= at.len() * 9) && at.len() >= 2;
+        if aligned && SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 8 {
+            let mut text = format!("upload block of {len} bytes, {instances} structure addresses, offsets mod 64 {mods:?}");
+            for &o in at.iter().filter(|&&o| o + 8 >= 64).take(2) {
+                let start = o + 8 - 64;
+                let bytes = &words[start / 8..(o + 8) / 8];
+                let dwords: Vec<u32> = bytes.iter().flat_map(|q| [*q as u32, (*q >> 32) as u32]).collect();
+                let floats: Vec<String> = dwords.iter().take(12).map(|d| format!("{:.4}", f32::from_bits(*d))).collect();
+                text += &format!(
+                    "; record ending at {o:#x}: floats [{}] then {}",
+                    floats.join(" "),
+                    dwords[12..].iter().map(|d| format!("{d:08x}")).collect::<Vec<_>>().join(" ")
+                );
+            }
+            tracing::info!("{text}");
+        }
+        if instances > 0 {
+            self.inventory.tops += 1;
+            self.inventory.instances += instances;
+            self.inventory.most_instances = self.inventory.most_instances.max(instances);
         }
     }
 
@@ -739,6 +814,30 @@ impl Memory {
             }
             at += n;
         }
+    }
+
+    /// Where title page `page` lies on the card: its arena's buffer and the page's byte in it.
+    fn page_on_card(&self, page: u64) -> Option<(ID3D12Resource, u64)> {
+        let held = self.pages.get(&page)?;
+        let shadow = &self.copies[held.copy];
+        Some((shadow.buffer.clone(), (held.at - shadow.span().0 as usize) as u64))
+    }
+
+    /// Where `len` bytes at title address `address` lie on the card, if in one piece: consecutive
+    /// pages of one arena (`crate::hwrt`).
+    fn on_card(&self, address: u64, len: u64) -> Option<crate::hwrt::OnCard> {
+        let first = address / PAGE;
+        let last = (address + len - 1) / PAGE;
+        let held = self.pages.get(&first)?;
+        for page in first + 1..=last {
+            let h = self.pages.get(&page)?;
+            if h.copy != held.copy || h.at != held.at + ((page - first) * PAGE) as usize {
+                return None;
+            }
+        }
+        let shadow = &self.copies[held.copy];
+        let base = held.at - shadow.span().0 as usize;
+        Some(crate::hwrt::OnCard { buffer: shadow.buffer.clone(), offset: (base as u64) + address % PAGE })
     }
 
     /// Every copy is brought up to date when `list` is submitted, after what
@@ -789,6 +888,24 @@ impl Memory {
             s.came[3],
             self.faulted
         );
+        let inv = &self.inventory;
+        tracing::info!(
+            "ray-tracing inventory since the start: {} static bottom levels unpacked ({} MB, {} elements, {:.0} a level); \
+             {} top-level builds named in upload memory ({:.1} a frame), {:.0} instances a build on average, {} the most; \
+             {} distinct bottom levels named by instances",
+            inv.bottoms,
+            inv.bottom_bytes >> 20,
+            inv.bottom_elements,
+            inv.bottom_elements as f64 / inv.bottoms.max(1) as f64,
+            inv.tops,
+            inv.tops as f64 / self.frame.max(1) as f64,
+            inv.instances as f64 / inv.tops.max(1) as f64,
+            inv.most_instances,
+            inv.named.len()
+        );
+        if let Some(line) = self.mirror.line() {
+            tracing::info!("{line}");
+        }
         self.stats.from = Some((now, self.frame));
     }
 }
@@ -996,6 +1113,8 @@ pub(crate) fn ready(
             }
             m.opens(at);
             if !packed && crate::shadow::in_buffer(at, 1).is_none() {
+                // (the mirror: a structure the builder writes, rebuilt before this frame's top level)
+                m.mirror.built_view(at, frame);
                 #[cfg(feature = "diagnostics")]
                 {
                     let built = m.dump.built.entry(at).or_insert((frame, frame, 0));
@@ -1053,8 +1172,36 @@ pub(crate) fn ready(
     if list.first_use(usize::MAX - (6 << 33) - m.copies.len()) {
         m.bring_up(list);
     }
+    // (the mirror's top level, for a walking dispatch: its views are the structures it walks)
+    let mut tlas = None;
+    if crate::hwrt::on() && use_ == Use::Reads {
+        let frame = m.frame;
+        let mut mirror = std::mem::take(&mut m.mirror);
+        {
+            let m2: &Memory = &m;
+            for &address in addresses {
+                if !m2.packed.contains_key(&address)
+                    && let Some(t) = mirror.top_level(list, frame, address, &|page| m2.page_on_card(page))
+                {
+                    tlas.get_or_insert(t);
+                }
+            }
+        }
+        m.mirror = mirror;
+    }
+    let (tlas, tlas_info) = match tlas {
+        Some(t) => t,
+        None => m.mirror.fallback(list).unwrap_or((0, 0)),
+    };
     if first_read {
         list.keep(&m.faults.0);
+        if crate::hwrt::on() {
+            let frame = m.frame;
+            let mut mirror = std::mem::take(&mut m.mirror);
+            let m2: &Memory = &m;
+            mirror.tick(list, frame, &|address, len| m2.on_card(address, len));
+            m.mirror = mirror;
+        }
         #[cfg(feature = "diagnostics")]
         m.dump(list, addresses);
     }
@@ -1066,6 +1213,8 @@ pub(crate) fn ready(
     Some(Ready {
         directory: directory.gpu(directory.span().0),
         faults: m.faults.2,
+        tlas,
+        tlas_info,
         base,
     })
 }

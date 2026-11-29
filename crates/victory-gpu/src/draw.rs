@@ -1666,8 +1666,6 @@ impl State {
                 return false;
             }
             if !self.input_buffers(list, p, indexed) {
-                #[cfg(feature = "diagnostics")]
-                crate::pipeline::note_why("an indexed draw whose index buffer has no host copy".to_owned());
                 return false;
             }
             if whole && !mesh && bind_skip() {
@@ -1942,8 +1940,6 @@ impl State {
             STORES.set(true);
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!("a draw whose descriptor table found no free slots is dropped");
-                #[cfg(feature = "diagnostics")]
-                crate::pipeline::note_why("bind: a descriptor table found no free slots".to_owned());
                 return false;
             }
             if stage.shader.ambient.is_some() || stage.shader.probe.is_some() {
@@ -1965,10 +1961,23 @@ impl State {
                 };
                 let Some(ready) = self.memory_ready(list, t, compute, use_) else {
                     once!("a shader that reads title memory by address without a view heap to hold its views: the draw is dropped");
-                    #[cfg(feature = "diagnostics")]
-                    crate::pipeline::note_why("bind: reads title memory by address, no view heap for its views".to_owned());
                     return false;
                 };
+                // (the hardware ray-tracing mirror recorded a pipeline of its own: this draw's again)
+                if crate::hwrt::took_list() {
+                    // SAFETY: an open list; the draw's live root signature and pipeline.
+                    unsafe {
+                        if compute {
+                            l.SetComputeRootSignature(&p.root);
+                        }
+                        l.SetPipelineState(&p.pso);
+                    }
+                    // (for a draw, the compute root signature is the mirror's now: the next dispatch sets
+                    // its own; without this it ran against the mirror's and hung the card, runs hw10-hw29)
+                    if !compute {
+                        self.host_roots[1] = 0;
+                    }
+                }
                 Some(ready)
             } else {
                 None
@@ -2016,6 +2025,21 @@ impl State {
             let viewing = if user != 0 { times::since(times::USER, user) } else { 0 };
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
+                    if srv && (slot == victory_shader::emit::SLOT_TLAS || slot == victory_shader::emit::SLOT_TLAS_INFO) {
+                        // Ours: the hardware ray-tracing mirror's top level and the walkers' info.
+                        if let Some(m) = &memory {
+                            let va = if slot == victory_shader::emit::SLOT_TLAS { m.tlas } else { m.tlas_info };
+                            // SAFETY: an open list; the buffers are held by the list that made them.
+                            unsafe {
+                                if compute {
+                                    l.SetComputeRootShaderResourceView(param, va);
+                                } else {
+                                    l.SetGraphicsRootShaderResourceView(param, va);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if srv && slot == victory_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {
@@ -2054,8 +2078,6 @@ impl State {
                         once!(slot, "a shader reads a root view the title did not set");
                         // A table left unset is undefined: a null view.
                         if tabled && !self.root_srv_table(list, None, param, compute, false) {
-                            #[cfg(feature = "diagnostics")]
-                            crate::pipeline::note_why("bind: a root view the title did not set, and no null view for it".to_owned());
                             return false;
                         }
                         continue;
@@ -2068,8 +2090,6 @@ impl State {
                         });
                     if tabled {
                         if !self.root_srv_table(list, Some(address), param, compute, biased) {
-                            #[cfg(feature = "diagnostics")]
-                            crate::pipeline::note_why("bind: a root shader-resource view not made (root_srv_table)".to_owned());
                             return false;
                         }
                         continue;
@@ -2122,8 +2142,6 @@ impl State {
                     }
                 };
                 if !self.root_uav(list, address, param, compute, writes) {
-                    #[cfg(feature = "diagnostics")]
-                    crate::pipeline::note_why("bind: a root unordered-access view not made (root_uav)".to_owned());
                     return false;
                 }
             }

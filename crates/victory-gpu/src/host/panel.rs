@@ -58,8 +58,8 @@ fn asked() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_PANEL"))
 }
 
-/// Whether it is shown now (the F1 menu switches it too).
-pub(super) fn shown() -> &'static AtomicBool {
+/// Whether it is shown now.
+fn shown() -> &'static AtomicBool {
     static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
 }

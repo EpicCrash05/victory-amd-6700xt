@@ -64,6 +64,23 @@ enum NodeAt {
     Memory { handle: V, byte: V, low: V, high: V, mapped: V, entry: Option<(V, V)>, fast: Option<(V, V)> },
 }
 
+/// The shortcut's values in a node test ([`Lower::shortcut`]).
+struct Short {
+    /// The block it goes on in.
+    at: usize,
+    /// Box tests the emulated test answers (stage 4), and those the shortcut answers.
+    emulated_box: V,
+    answered_box: V,
+    /// The first child of a box test the shortcut answers (the others are none).
+    child: V,
+    /// The stage after the query, and after a box test.
+    stage: V,
+    stage_after_box: V,
+    root: V,
+    instance: V,
+    triangle: V,
+}
+
 /// The ray operands, as floats.
 struct Ray {
     extent: V,
@@ -159,6 +176,17 @@ impl<'a> Lower<'a> {
             cache = Some(kept);
         }
         let mut kept_after = cache;
+        // The shortcut (`emit::hwrt_shortcut`): stage, root, instance, triangle.
+        let shortcut_regs = super::super::bvh_hidden_regs(self.x.p.vgprs).filter(|&(_, n)| n == 4 && super::super::hwrt_shortcut());
+        let mut walk: Option<[V; 4]> = None;
+        if let Some((h, _)) = shortcut_regs {
+            let mut w = [pointer; 4];
+            for (k, x) in w.iter_mut().enumerate() {
+                let v = inst.read(Reg::V(h + k as u8)).ok_or("an unread operand")?;
+                *x = self.i32_of(v)?;
+            }
+            walk = Some(w);
+        }
         let c = self.cur;
         let at = match nodes {
             BvhNodes::Resource => {
@@ -220,9 +248,17 @@ impl<'a> Lower<'a> {
         let is_triangle = self.s.m.cmp(head, pred::IULT, kind, k4);
         let (box_block, leaf_block) = (self.s.m.new_block(), self.s.m.new_block());
         let (triangle_block, join) = (self.s.m.new_block(), self.s.m.new_block());
+        let short = match walk {
+            Some(w) => Some(self.shortcut(head, w, pointer, is_box, &ray)),
+            None => None,
+        };
+        let (branch_from, emulated_box) = match &short {
+            Some(s) => (s.at, s.emulated_box),
+            None => (head, is_box),
+        };
         self.s
             .m
-            .terminate(head, Term::CondBr(is_box, box_block, leaf_block));
+            .terminate(branch_from, Term::CondBr(emulated_box, box_block, leaf_block));
         self.s
             .m
             .terminate(leaf_block, Term::CondBr(is_triangle, triangle_block, join));
@@ -252,9 +288,32 @@ impl<'a> Lower<'a> {
             );
             results.push((phi, zero));
         }
+        let mut stage_after = None;
+        if let Some(s) = &short {
+            let none = self.s.m.i32(bvh::NONE);
+            for (k, r) in results.iter_mut().enumerate() {
+                let ours = if k == 0 { s.child } else { none };
+                r.0 = self.s.m.select(join, s.answered_box, ours, r.0);
+            }
+            // After a triangle test in the bottom level the walk is done.
+            let (two, three) = (self.s.m.i32(2), self.s.m.i32(3));
+            let in_bottom = self.s.m.cmp(join, pred::EQ, s.stage, two);
+            let tri_done = self.s.m.bin(join, Bin::And, is_triangle, in_bottom);
+            let stage = self.s.m.select(join, tri_done, three, s.stage_after_box);
+            results.push((stage, zero));
+            results.push((s.root, zero));
+            results.push((s.instance, zero));
+            results.push((s.triangle, zero));
+            stage_after = Some(());
+        }
         let results = self.end_guarded(gate, &results);
-        for (k, &r) in results.iter().enumerate() {
+        for (k, &r) in results.iter().take(4).enumerate() {
             self.write(inst, Reg::V(dst + k as u8), r, guard);
+        }
+        if let (Some((h, _)), Some(())) = (shortcut_regs, stage_after) {
+            for (k, &v) in results[4..8].iter().enumerate() {
+                self.write(inst, Reg::V(h + k as u8), v, guard);
+            }
         }
         if let (Some(h), Some(after)) = (hidden, kept_after) {
             for (k, &v) in after.iter().enumerate() {
@@ -274,6 +333,149 @@ impl<'a> Lower<'a> {
     fn fast_end() -> Option<(V, V)> {
         FAST_NEXT.set(false);
         FAST_OUT.take()
+    }
+
+    /// The shortcut's part of a node test (`emit::hwrt_shortcut`), in `head` (it goes on in another block,
+    /// [`Short::at`]): a new walk's first box test traces the ray against the mirror's top level.
+    ///
+    /// `w`: the walk's stage (0 none yet, 1 at the top level's hit, 2 in its bottom level, 3 done, 4 the
+    /// emulated walk: no mirror for this dispatch), the pointer of its first node, and the hit's instance and
+    /// triangle node pointers (relative to their structures, as the nodes hold them).
+    fn shortcut(&mut self, head: usize, w: [V; 4], pointer: V, is_box: V, ray: &Ray) -> Short {
+        use super::super::shader::{SLOT_TLAS, SLOT_TLAS_INFO, flags};
+        let [stage, root, instance, triangle] = w;
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let (zero, one, three, four) = (k(self, 0), k(self, 1), k(self, 3), k(self, 4));
+        let none = k(self, bvh::NONE);
+        // A new walk: a box test before any, or the first node of a walk that is done again.
+        let fresh = self.s.m.cmp(head, pred::EQ, stage, zero);
+        let done = self.s.m.cmp(head, pred::EQ, stage, three);
+        let again = self.s.m.cmp(head, pred::EQ, pointer, root);
+        let again = self.s.m.bin(head, Bin::And, done, again);
+        let new = self.s.m.bin(head, Bin::Or, fresh, again);
+        let new = self.s.m.bin(head, Bin::And, new, is_box);
+        let i32t = self.s.t.i32;
+        let (f32t, i1t, void) = (self.s.t.f32, self.s.t.i1, self.s.t.void);
+        let no_query = super::super::hwrt_no_query();
+        let tlas = if no_query >= 2 { zero } else { self.s.root_as_handle(SLOT_TLAS) };
+        let info = self.s.root_srv_handle(SLOT_TLAS_INFO);
+        // Whether there is a mirror, read before any trace: with none (or a ray a trace may not take: an
+        // extent not in (0, 1e30), a direction or origin with a NaN) the walk is emulated (stage 4).
+        let words = {
+            let (iu, mask, align) = (self.s.m.undef(i32t), self.s.m.i8(0b1001), k(self, 4));
+            let r = self.s.op(head, "rawBufferLoad.f32", Attr::ReadOnly, self.s.t.res_ret, 139, &[info, zero, iu, mask, align]);
+            [0u32, 3].map(|n| {
+                let f = self.s.m.extract(head, r, n);
+                let save = self.cur;
+                self.cur = head;
+                let v = self.as_int(f);
+                self.cur = save;
+                v
+            })
+        };
+        let there = self.s.m.cmp(head, pred::NE, words[0], zero);
+        let records = words[1];
+        let (fzero, fbig) = (self.s.m.f32(0), self.s.m.f32(1.0e30f32.to_bits()));
+        let mut valid = self.s.m.cmp(head, pred::OGT, ray.extent, fzero);
+        let below = self.s.m.cmp(head, pred::OLT, ray.extent, fbig);
+        valid = self.s.m.bin(head, Bin::And, valid, below);
+        for &c in ray.origin.iter().chain(ray.direction.iter()) {
+            let ordered = self.s.m.cmp(head, pred::ORD, c, c);
+            valid = self.s.m.bin(head, Bin::And, valid, ordered);
+        }
+        let go = self.s.m.bin(head, Bin::And, there, valid);
+        let go = self.s.m.bin(head, Bin::And, go, new);
+        let four_h = k(self, 4);
+        let skipped_stage = self.s.m.select(head, new, four_h, stage);
+        let (query, after) = (self.s.m.new_block(), self.s.m.new_block());
+        self.s.m.terminate(head, Term::CondBr(go, query, after));
+        // The ray query.
+        self.cur = query;
+        let q = query;
+        // (1: force opaque; the mirror's geometry is opaque anyway: one Proceed completes the walk)
+        // Allocated in the entry block, as dxc does: never inside the walk's loop.
+        let (status, id, prim) = if no_query >= 1 {
+            (zero, zero, zero)
+        } else {
+            let rq = match self.s.ray_query {
+                Some(rq) => rq,
+                None => {
+                    let entry = self.s.entry;
+                    // (constant flags 0, as dxc allocates them; opaque is asked for at the trace)
+                    let rq = self.s.op(entry, "allocateRayQuery", Attr::NoUnwind, i32t, 178, &[zero]);
+                    self.s.ray_query = Some(rq);
+                    rq
+                }
+            };
+            let mask = k(self, 0xFF);
+            let mut args = vec![rq, tlas, one, mask];
+            args.extend(ray.origin);
+            args.push(fzero);
+            args.extend(ray.direction);
+            args.push(ray.extent);
+            self.s.op(q, "rayQuery_TraceRayInline", Attr::NoUnwind, void, 179, &args);
+            self.s.op(q, "rayQuery_Proceed.i1", Attr::NoUnwind, i1t, 180, &[rq]);
+            let status = self.s.op(q, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 184, &[rq]);
+            let id = self.s.op(q, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 208, &[rq]);
+            let prim = self.s.op(q, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, 210, &[rq]);
+            self.s.flags |= flags::RAYTRACING_TIER_1_1;
+            (status, id, prim)
+        };
+        let _ = f32t;
+        // (1: a committed triangle hit)
+        let hit = self.s.m.cmp(q, pred::EQ, status, one);
+        // InstanceID: the record's index (13 bits) and the bottom level's triangle nodes' offset / 64 above it.
+        let (low13, k13, k64, k128, k3, k6) = (k(self, 0x1FFF), k(self, 13), k(self, 64), k(self, 128), k(self, 3), k(self, 6));
+        let index = self.s.m.bin(q, Bin::And, id, low13);
+        let first = self.s.m.bin(q, Bin::LShr, id, k13);
+        let first = self.s.m.bin(q, Bin::Mul, first, k64);
+        let rec = self.s.m.bin(q, Bin::Mul, index, k128);
+        let rec = self.s.m.bin(q, Bin::Add, records, rec);
+        let rec = self.s.m.bin(q, Bin::LShr, rec, k3);
+        let inst_ptr = self.s.m.bin(q, Bin::Or, rec, k6);
+        let tri = self.s.m.bin(q, Bin::Mul, prim, k64);
+        let tri = self.s.m.bin(q, Bin::Add, first, tri);
+        let tri_ptr = self.s.m.bin(q, Bin::LShr, tri, k3);
+        // A hit: stage 1; a miss: done (no mirror: stage 4, from the head).
+        let on_hit = if super::super::hwrt_miss_only() { four } else { one };
+        let new_stage = self.s.m.select(q, hit, on_hit, three);
+        let query_end = self.cur;
+        self.s.m.terminate(query_end, Term::Br(after));
+        self.cur = after;
+        let a = after;
+        let phi = |l: &mut Self, ours: V, theirs: V| {
+            let p = l.s.m.phi(a, i32t);
+            l.s.m.set_phi(p, vec![(ours, query_end), (theirs, head)]);
+            p
+        };
+        let stage1 = phi(self, new_stage, skipped_stage);
+        let instance1 = phi(self, inst_ptr, instance);
+        let triangle1 = phi(self, tri_ptr, triangle);
+        let new_phi = {
+            let p = self.s.m.phi(a, i1t);
+            let t = self.s.m.bool(true);
+            self.s.m.set_phi(p, vec![(t, query_end), (new, head)]);
+            p
+        };
+        let root1 = self.s.m.select(a, new_phi, pointer, root);
+        // Box tests: emulated only in stage 4; the others answered here.
+        let emulating = self.s.m.cmp(a, pred::EQ, stage1, four);
+        let emulated_box = self.s.m.bin(a, Bin::And, is_box, emulating);
+        let on = self.s.m.bool(true);
+        let not_emulating = self.s.m.bin(a, Bin::Xor, emulating, on);
+        let answered_box = self.s.m.bin(a, Bin::And, is_box, not_emulating);
+        let at_hit = self.s.m.cmp(a, pred::EQ, stage1, one);
+        // A new walk's first box test: the instance (or nothing); stage 1's next box test (the bottom level's
+        // root): the triangle, and stage 2.
+        let child_new = self.s.m.select(a, at_hit, instance1, none);
+        let child_next = self.s.m.select(a, at_hit, triangle1, none);
+        let child = self.s.m.select(a, new_phi, child_new, child_next);
+        let two = k(self, 2);
+        let not_new = self.s.m.bin(a, Bin::Xor, new_phi, on);
+        let into_bottom = self.s.m.bin(a, Bin::And, answered_box, not_new);
+        let into_bottom = self.s.m.bin(a, Bin::And, into_bottom, at_hit);
+        let stage_after_box = self.s.m.select(a, into_bottom, two, stage1);
+        Short { at: a, emulated_box, answered_box, child, stage: stage1, stage_after_box, root: root1, instance: instance1, triangle: triangle1 }
     }
 
     /// [`Self::bvh_memory`] with the walk's last page `kept` (page + 1, the

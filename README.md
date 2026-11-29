@@ -1,5 +1,8 @@
 # VIctory for AMD (RX 6700 XT) — work in progress
 
+> **Branch `hardware-rt`**: the experiment described under *Branches* below (`VICTORY_HWRT`, `VICTORY_HWRT_SHORTCUT`; both off by default). It is older than `main` in other ways: no F1 settings menu and no ray-tracing list cap tuning beyond what its `scripts\play-amd.ps1` says. The plan and its runs: [docs/hw-ray-tracing-plan.md](docs/hw-ray-tracing-plan.md).
+
+
 A work-in-progress build of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
 files the user supplies. This one is tuned for an AMD Radeon RX 6700 XT 12 GB

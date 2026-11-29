@@ -4204,8 +4204,6 @@ pub(crate) mod early;
 pub(crate) mod pipe;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
-mod font;
-mod menu;
 mod panel;
 mod place;
 pub(crate) mod rec;
@@ -10060,8 +10058,6 @@ struct Presenter {
     /// Composes a second presented plane over the first ([`crate::compose`]).
     composer: Option<crate::compose::Composer>,
     panel: panel::Panel,
-    /// The F1 settings menu.
-    menu: menu::Menu,
 }
 
 /// The frame rate, shown in the window's caption every second and logged
@@ -10727,7 +10723,6 @@ impl Host {
                 crate::popwatch::take(&self.device, list, texture)
             };
             p.panel.draw(self, copy, &back, (width, height), format);
-            p.menu.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -10778,7 +10773,6 @@ impl Host {
             if status == windows::Win32::Foundation::S_OK {
                 p.panel.frame(p.meter.line_due());
             }
-            p.menu.frame();
             let presented = p.meter.record_present(p.hwnd, status);
             showing.end();
             if !presented { return None; }
@@ -10834,7 +10828,6 @@ impl Host {
                 meter: Meter::new(),
                 composer: None,
                 panel: panel::Panel::new(),
-                menu: menu::Menu::new(),
             })
         }
     }

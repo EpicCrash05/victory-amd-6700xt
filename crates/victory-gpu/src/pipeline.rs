@@ -537,8 +537,6 @@ pub(crate) fn note_drop(this: This) {
         skipped_shader(p)
             .map(|hash| format!("skipped shader {hash}"))
             .or_else(|| make::missing(&p.host))
-            // (with a host pipeline, the draw's own preparation counts its reason: `draw::prepare_found`)
-            .or_else(|| host_pipeline(this).is_none().then(|| "no host pipeline, none being made".to_owned()))
     };
     if let Some(why) = why {
         note_why(why);

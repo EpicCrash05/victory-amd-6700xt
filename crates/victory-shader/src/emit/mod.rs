@@ -123,7 +123,7 @@ pub use sampler::StaticSampler;
 pub use lower::{host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave};
 pub use rect::rect_list_gs;
 pub use shader::{
-    MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
+    MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES, SLOT_TLAS, SLOT_TLAS_INFO,
     SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
@@ -344,7 +344,61 @@ pub fn structure_for(p: &ir::Program, native: &NativeProgram) -> Result<structur
 /// The first of [`bvh_page`]'s three hidden VGPRs in a program of `vgprs`
 /// VGPRs, if it is on and they fit under 256.
 pub(crate) fn bvh_page_regs(vgprs: u16) -> Option<u8> {
-    (bvh_page() && vgprs <= 253).then_some(vgprs as u8)
+    (bvh_page() && !hwrt_shortcut() && vgprs <= 253).then_some(vgprs as u8)
+}
+
+/// [`hwrt_shortcut`] trusted only when the ray misses (`VICTORY_HWRT_MISS_ONLY=1`): a miss ends the walk, a
+/// hit walks it emulated from the top (no instance or triangle pointers of ours handed to the walk).
+pub(crate) fn hwrt_miss_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HWRT_MISS_ONLY").is_some_and(|v| v == "1"))
+}
+
+/// A bisecting switch for [`hwrt_shortcut`] (`VICTORY_HWRT_NO_QUERY`): 1, the walk as with it but no ray
+/// query (as if it never hit); 2, nor the structure's root view.
+pub(crate) fn hwrt_no_query() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_HWRT_NO_QUERY").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+}
+
+/// Whether the ray walkers' node tests take the host's own ray-tracing structures (`VICTORY_HWRT_SHORTCUT=1`,
+/// or `=<hash>,...` for those programs, [`for_program`]): at a walk's first box test an inline ray query
+/// against the mirror's top level ([`shader::SLOT_TLAS`]) finds the hit, and the box tests after it name only
+/// the hit's instance and triangle, so the program's own walk is a few steps (docs\hw-ray-tracing-plan.md,
+/// phase 2). Part of the translation: the shader cache keys on it.
+pub fn hwrt_shortcut() -> bool {
+    enum Which {
+        Off,
+        All,
+        Some(Vec<String>),
+    }
+    static ON: std::sync::OnceLock<Which> = std::sync::OnceLock::new();
+    let which = ON.get_or_init(|| match std::env::var("VICTORY_HWRT_SHORTCUT") {
+        Ok(v) if v == "1" => Which::All,
+        Ok(v) => {
+            let list: Vec<String> = v
+                .split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .collect();
+            if list.is_empty() { Which::Off } else { Which::Some(list) }
+        }
+        Err(_) => Which::Off,
+    });
+    match which {
+        Which::Off => false,
+        Which::All => true,
+        Which::Some(list) => PROGRAM.with(|p| list.iter().any(|h| *h == *p.borrow())),
+    }
+}
+
+/// The hidden VGPRs the ray walkers' node tests carry through the walk, in a program of `vgprs` VGPRs: the
+/// first and how many ([`hwrt_shortcut`]: stage, root, instance, triangle; [`bvh_page`]: three).
+pub(crate) fn bvh_hidden_regs(vgprs: u16) -> Option<(u8, u8)> {
+    if hwrt_shortcut() {
+        return (vgprs <= 252).then_some((vgprs as u8, 4));
+    }
+    bvh_page_regs(vgprs).map(|h| (h, 3))
 }
 
 /// Whether the structure builder's accesses through its root views stay near

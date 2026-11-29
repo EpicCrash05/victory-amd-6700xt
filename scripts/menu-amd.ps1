@@ -13,37 +13,6 @@ if (Test-Path $saved) {
     } catch { }
 }
 
-# The in-game F1 menu saves its choices to victory-settings.txt, which scripts\start-amd.ps1 applies at every
-# start: shown here, and what is picked here written there before a start, so both menus agree.
-$settingsFile = Join-Path $env:LOCALAPPDATA 'victory-belobug\victory-settings.txt'
-$menuVars = [ordered]@{ Console = 'VICTORY_MENU_CONSOLE'; RayTracing = 'VICTORY_MENU_RT'; Output = 'VICTORY_MENU_OUTPUT'; RenderScale = 'VICTORY_MENU_SCALE'; Relay = 'VICTORY_MENU_RELAY' }
-function Read-SettingsFile {
-    $lines = [ordered]@{}
-    if (Test-Path $settingsFile) {
-        foreach ($line in Get-Content $settingsFile) { if ($line -match '^\s*(VICTORY_\w+)\s*=\s*(.*?)\s*$') { $lines[$Matches[1]] = $Matches[2] } }
-    }
-    $lines
-}
-$fromFile = Read-SettingsFile
-if ($fromFile.VICTORY_MENU_CONSOLE -in 'series-x', 'series-s') { $o.Console = $fromFile.VICTORY_MENU_CONSOLE }
-if ($fromFile.Contains('VICTORY_MENU_RT')) { $o.RayTracing = $fromFile.VICTORY_MENU_RT -ne '0' }
-if ($fromFile.Contains('VICTORY_MENU_RELAY')) { $o.Relay = $fromFile.VICTORY_MENU_RELAY -ne '0' }
-if ($fromFile.VICTORY_MENU_OUTPUT -in '1440p', '1080p') { $o.Output = $fromFile.VICTORY_MENU_OUTPUT }
-if ($fromFile.VICTORY_MENU_SCALE) { $o.RenderScale = $fromFile.VICTORY_MENU_SCALE }
-
-function Save-SettingsFile {
-    $lines = Read-SettingsFile
-    $lines.VICTORY_MENU_CONSOLE = $o.Console
-    $lines.VICTORY_MENU_RT = if ($o.RayTracing) { '1' } else { '0' }
-    $lines.VICTORY_MENU_OUTPUT = $o.Output
-    $lines.VICTORY_MENU_SCALE = "$($o.RenderScale)"
-    $lines.VICTORY_MENU_RELAY = if ($o.Relay) { '1' } else { '0' }
-    New-Item -ItemType Directory -Force (Split-Path $settingsFile) | Out-Null
-    $text = @('# Saved by the F1 menu and Launcher.cmd; applied over the presets at every start (an empty value: unset).')
-    foreach ($k in $lines.Keys) { $text += "$k=$($lines[$k])" }
-    Set-Content -Encoding ascii -Path $settingsFile -Value $text
-}
-
 # Measured on the RX 6700 XT (docs\run-amd-6700xt.md), settled fps.
 $presets = @(
     @{ Name = 'Best looking: Series X, 1440p, ray tracing'; Fps = '~13 fps'; Console = 'series-x'; RayTracing = $true; Output = '1440p'; RenderScale = 'default' },
@@ -89,7 +58,6 @@ function Show-Menu {
     Write-Host ''
     Show-Line 'P' 'Prepare shaders + pipelines' 'after a new build or driver: no load-in freezes'
     Show-Line 'S' 'Show the settings used' ''
-    Write-Host '        In the game, F1 opens the settings menu (the same choices, and more).' -ForegroundColor DarkGray
     Write-Host '   ' -NoNewline; Write-Host ' Enter' -ForegroundColor Green -NoNewline; Write-Host '  Start the game'
     Show-Line 'Q' 'Quit' ''
     Write-Host ''
@@ -124,7 +92,6 @@ while (-not $start) {
         # Under the options picked now: some of them change the translation, so a cache made under other
         # options does not fit.
         Clear-Host
-        Save-SettingsFile
         & (Join-Path $PSScriptRoot 'start-amd.ps1') -Prepare -Console $o.Console -NoRayTracing:(-not $o.RayTracing) -NoRelay:(-not $o.Relay) -Build:$o.Build -More (Get-More)
         Read-Host '  Enter to go back' | Out-Null
     }
@@ -133,7 +100,6 @@ while (-not $start) {
 
 New-Item -ItemType Directory -Force (Split-Path $saved) | Out-Null
 $o | ConvertTo-Json | Set-Content -Encoding utf8 $saved
-Save-SettingsFile
 $more = Get-More
 Clear-Host
 Write-Host ''

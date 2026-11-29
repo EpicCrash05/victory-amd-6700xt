@@ -127,6 +127,9 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_PAGE",
             "VICTORY_BVH_HALF",
             "VICTORY_BVH_FAST",
+            "VICTORY_HWRT_SHORTCUT",
+            "VICTORY_HWRT_NO_QUERY",
+            "VICTORY_HWRT_MISS_ONLY",
             "VICTORY_SMEM_UNIFORM",
             "VICTORY_WIDE_ALL",
         ] {
