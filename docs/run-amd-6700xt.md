@@ -753,3 +753,26 @@ ReBAR is on on this PC. Baseline: run 156, 13.6 fps (the layer's line, last 20 r
 - Series S with ray tracing on `hardware-rt` (bpr1, against srA/srB): the longest frame 0.66 s against 1.3-5.6 s,
   p10 11.9 against 10.4-10.7, 17.3 fps against 17.8-18.4. The picture's brightness and one-frame flicker counts as
   before.
+
+## 2026-11-29 evening: from a survey of the other forks (runs bt1, pa1)
+
+- A survey of the 1,030 active forks of Marvisak/VIctory and the VIctory repos search finds (commit titles,
+  then the commits that apply to this tree). Marvisak's own `main` stopped on 11-26 and this tree has grown three
+  to four times past it; most work is now in trustno1-coder/VIctory-NVIDIA's pull requests and their forks.
+- What `bury` lets go is dropped on a thread of its own (`VICTORY_BURY_THREAD=0`: on the thread that found the
+  submission finished, as before), after MahanYTT/VIctory-MA eb515fa2, which measured 8-14 ms a frame of the relay
+  and ~0.7 s stalls of the driver destroying objects. Series X with ray tracing (bt1): 9.3 fps, as tcx (9.3) and
+  xt1 (9.1): no change that shows here, kept since it costs nothing.
+- A write fault's "is the page writable by now" asks about its one page (`QueryWorkingSetEx`), not the whole run of
+  alike pages around it (`VirtualQuery`), after TabahiAnand/OG_Neo3060ti 0fb1e38e (`VICTORY_PAGE_ASK=0`: as
+  before); and the two refresh compares that still went word by word use the AVX2 `word_runs` (3a6b62e5 there).
+- Series S without ray tracing with both (pa1, against tc1/bp1): 25.2 fps against 24.8/23.9, the slowest tenth of
+  samples 18.8 against 18.1/16.0, frames over 100 ms 74 against 130/124, over 50 ms 11.7 % against 14.5/16.0 %,
+  the longest 1.5 s.
+- Looked at and not taken: the submitting thread pinned to a P-core (trustno1 #1913; ours already keeps it on the
+  16 fast of 20 processors), the card-steps planner speed-up (#1279; ours plans in ~0.35 ms a frame), card steps
+  reading title memory in place (edckis/VIopus ae32f0f7; our refused submissions are the learned pages', not that
+  case), and a lock-free signature lookup (ReZOn, measured without gain there).
+- On `hardware-rt`, Series S with ray tracing: with the three (bpr2) 3,338 frames in the four minutes, with the two
+  switches off (bpr3) 3,406, the buffer pool alone (bpr1) 3,574: within what runs of this preset differ by
+  (17.3-18.4 fps). Neither helps nor clearly hurts there; kept for the two branches to stay alike.
