@@ -827,3 +827,40 @@ after loading in):
 | Series S, 1080p, ray tracing | 18.3 (mx-main-srt) | 18.4 (mx-fork-srt) |
 | Series X, 1440p, no ray tracing | 18.5 (mx-main-xno) | 16.7 (mx-fork-xno) |
 | Series S, 1080p, no ray tracing | 23.0 (fk10) | 22.4 (mx-fork-sno) |
+
+## 2026-11-29 evening: the title's waits again (Series S without ray tracing, runs wt1-wt2, wc1, wq1-wq3, wb1)
+
+- Timing (wt1/wt2, `VICTORY_GPU_TIMING=1` with `VICTORY_D3D12_DRED=1` for per-command lines): the title's commands
+  add up to 26.6 ms a frame, spread thin (the heaviest, ActivateRays 39f0e9aeb156a61c, 1.6 ms), while its lists take
+  ~43 ms: ~17 ms a frame goes between commands, mostly the ~710 barrier-group waits. Ours beside it: copy refreshes
+  5.8 ms, card compares 3.3 ms (~34 MB compared a frame for ~0.1 MB written back), alias copies 1.3 ms.
+- New `VICTORY_GROUP_CENSUS=1` (`list.rs`): the group calls with a write, by their or'ed scopes. Nearly all are
+  ALL_SHADING -> ALL_SHADING, UNORDERED_ACCESS -> UNORDERED_ACCESS / SHADER_RESOURCE (~260 a frame), ~34
+  COMPUTE -> COMPUTE: exactly what a UAV barrier is. There is no narrower scope to ask the driver for.
+- `VICTORY_GROUP_SKIP=1;VICTORY_GROUP_NARROW=1;VICTORY_QUIET_WAITS=1`: 24.2 and 24.1 fps (wq1, wq2) against 23.0-23.5,
+  but OBS recordings show the whole picture white for 20-36 s at two scene changes (wq2). SKIP + NARROW alone (wq3):
+  the same white stretches, 23.2 fps. The default (wb1, recorded): only the usual 6-s white cut, 23.5 fps. All three
+  stay off: leaving any of these waits out breaks the picture.
+- What is left toward 30 fps here: our own ~9 ms a frame (upstream's write marks, cd94d3538, would cut the compares;
+  a large port), and the length of the title's dispatches on this card (register use; see the survey above).
+
+## 2026-11-29 afternoon (after a reboot): copy queue, write marks, stutter (runs uq*, wm*, mk*, pc1, st10, xq1)
+
+- `VICTORY_UP_QUEUE=1` (the bytes sent up to card copies on a copy queue): Series S without ray tracing 23.6, 23.6,
+  23.9, 24.0 fps against 23.0-23.5, the slowest tenth of samples better; recorded (uqa): the same picture. Series X with
+  ray tracing: 9.8 against 10.4 (noise). `play-amd.ps1` turns it on without ray tracing.
+- **Write marks** (`VICTORY_WRITE_MARKS=1`, new; off): the translator marks the 64 KiB title pages each buffer store
+  through a heap view touches (the view's title address from the strides table, `SLOT_VIEW_TABLE` 252, into a
+  bitmap, `SLOT_MARKS` 251); the card compare skips pieces of unmarked pages and a pass of its own (`CARD_CLEAR`)
+  clears the marks after each compare. Lists note writers that set no marks (root views, by address, typed, card
+  steps), whose copies are compared whole. ~5,300 of ~8,700 pieces a frame filtered.
+  - Not usable yet: recorded runs are 20-40% darker in the bright part of the cutscene (wm1), and so is
+    `VICTORY_WRITE_MARKS_CHECK=1` (mk2), which compares everything and only logs pieces that changed unmarked: the
+    marking itself changes the picture, not a missed copy-back. Not found yet.
+  - The first version of the clear read the bitmap as a UAV before the compare's group barrier: fxc refused the
+    shader (X4026), every copy fell back to the CPU side and memory commit ran away (Rust OOM at ~60 s, wm2, wm3,
+    uqr). A test now compiles our card shaders (`card_shaders_compile`).
+- Stutter: a frame pacing line (frames over 50/100/250 ms and the longest, between presents) with the frame line.
+  Series S without ray tracing (pc1): 16.6% of frames over 50 ms, 177 over 100 ms in four minutes. The worst
+  windows are those where the preparing (copies 60-140 MB a frame, the heap pass's textures 10-41 ms) takes 40-50 ms
+  of a frame; settles are not it (0.4 ms a frame). `VICTORY_TEXTURE_STAGE_MS=10` (from 250): no better (st10).

@@ -130,6 +130,7 @@ fn build() -> [u8; 32] {
             "VICTORY_SMEM_UNIFORM",
             "VICTORY_WIDE_ALL",
             "VICTORY_EARLY_DEPTH",
+            "VICTORY_WRITE_MARKS",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
@@ -384,6 +385,10 @@ fn encode(s: &HostShader, source: &str) -> Vec<u8> {
             word(&mut out, value);
         }
     }
+    // (Last, and only when set: entries made before it read as unset.)
+    if s.unmarked_writes {
+        word(&mut out, 1);
+    }
     out
 }
 
@@ -454,6 +459,7 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
             shift: u8::try_from(r.word()?).ok().filter(|&s| s < 32)?,
         });
     }
+    let unmarked_writes = if r.0.len() >= 4 { r.word()? != 0 } else { false };
     r.0.is_empty().then_some((
         HostShader {
         stage,
@@ -465,6 +471,7 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
         root_srvs,
         root_uavs,
         root_indexed_views,
+        unmarked_writes,
         },
         made_by,
     ))
@@ -501,6 +508,8 @@ mod tests {
                 byte_offset: 32,
                 shift: 5,
             }],
+            // (Set: the trailing word goes through the cache too.)
+            unmarked_writes: true,
         }
     }
 

@@ -118,6 +118,10 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
     if ($More['VICTORY_CARD_STEPS_LEARN'] -eq '0') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
 } else { $settings.VICTORY_CARD_STEPS_LEARN = '0' }
+# Without ray tracing the bytes sent up to card copies go on a copy queue of their own (VICTORY_UP_QUEUE=1, upq.rs):
+# Series S 23.6, 23.6, 23.9, 24.0 fps (uq1, uq2, uqa, pc1) against 23.0-23.5, the slowest tenth 14.2-16.7 against 14.9,
+# the picture unchanged (recorded, uqa). With ray tracing no gain (Series X 9.8 against 10.4, xq1): left as it was.
+if ($NoRayTracing) { $settings.VICTORY_UP_QUEUE = '1' }
 if ($NoAmbient) { $settings.VICTORY_AMBIENT = '0' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 if ($ShowSettings) { $settings.GetEnumerator() | Sort-Object Name | Format-Table -AutoSize | Out-String | Write-Host; "console: $Console"; return }

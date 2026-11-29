@@ -2271,6 +2271,8 @@ struct CardWork {
     fetch: Prelude,
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
+    /// [`CARD_CLEAR`]'s.
+    clear: Option<(ID3D12RootSignature, ID3D12PipelineState)>,
     /// One dword per piece compared, odd where the piece differs: PC
     /// memory, mapped (buffer, mapping, bytes).
     differs: (ID3D12Resource, usize, u64),
@@ -2302,16 +2304,21 @@ static CARD_WORK: Mutex<Option<CardWork>> = Mutex::new(None);
 /// 82 on the card (capture replay1, 405 of them), most of it waiting for
 /// those steps.
 pub(crate) const CARD_COMPARE: &str = r#"
-#define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), UAV(u0), UAV(u1)"
+#define MARK_BITS 0x4000000u
+#define RS "RootConstants(num32BitConstants=8, b0), SRV(t0), UAV(u0), UAV(u1), SRV(t1)"
 cbuffer Span : register(b0) {
     uint first;    // the first piece
     uint skew;     // where the copy starts in its piece 0
     uint size;     // the copy's buffer, in bytes (a multiple of 64 KiB)
     uint pieces;
     uint out_at;   // the first piece's dword in `differs`, in bytes
-    uint compare;  // 0: the hashes are stored; else compared with those stored (2: and then stored)
+    uint compare;  // 0: the hashes are stored; else compared with those stored (2: and then stored; 3: the pieces' marks cleared)
+    uint page0;    // the title page of piece 0 (write marks)
+    uint filter;   // 1: a piece whose page no shader marked is not read (write marks)
 };
 ByteAddressBuffer now : register(t0);
+// A bit per 64 KiB title page shaders wrote since its last compare (`SLOT_MARKS`).
+ByteAddressBuffer marks : register(t1);
 // 16 bytes per piece of the copy: the hash of its bytes when they were
 // last sent up (or hashed whole, the first time).
 RWByteAddressBuffer hashes : register(u0);
@@ -2321,6 +2328,18 @@ groupshared uint4 parts[64];
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
     uint piece = first + id.x;
+    if (compare != 0u && filter == 1u) {
+        uint page = (page0 + piece) & (MARK_BITS - 1u);
+        if ((marks.Load((page >> 5u) * 4u) & (1u << (page & 31u))) == 0u) {
+            // No shader wrote it: unchanged, as its stored hash says.
+            if (thread == 0u) {
+                uint4 s = hashes.Load4(piece * 16u);
+                uint kept = s.x ^ (s.y * 3u) ^ (s.z * 5u) ^ (s.w * 7u);
+                differs.Store(out_at + id.x * 4u, kept << 1u);
+            }
+            return;
+        }
+    }
     uint lo = piece * 65536u;
     lo = lo > skew ? lo - skew : 0u;
     uint hi = min((piece + 1u) * 65536u - skew, size);
@@ -2373,7 +2392,15 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
     if (compare != 0u) {
         // The flag, and above it 31 bits of the hash (`torn`).
         uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
-        differs.Store(out_at + id.x * 4u, (folded << 1u) | (any(h != hashes.Load4(piece * 16u)) ? 1u : 0u));
+        bool changed = any(h != hashes.Load4(piece * 16u));
+        uint word = (folded << 1u) | (changed ? 1u : 0u);
+        // Write marks' check (filter 2): changed with its page unmarked, a
+        // write the marks missed (all ones; still flagged).
+        if (filter == 2u && changed) {
+            uint page = (page0 + piece) & (MARK_BITS - 1u);
+            if ((marks.Load((page >> 5u) * 4u) & (1u << (page & 31u))) == 0u) word = 0xFFFFFFFFu;
+        }
+        differs.Store(out_at + id.x * 4u, word);
         // With the copy-back on its own thread: the next compare of the
         // piece finds what is written from here on.
         if (compare == 2u) hashes.Store4(piece * 16u, h);
@@ -2382,6 +2409,106 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
     }
 }
 "#;
+
+/// After every compare of a submission (write marks): the marks of the
+/// pieces it looked at go, one thread a piece. Later writes mark the page
+/// again before their own compare.
+pub(crate) const CARD_CLEAR: &str = r#"
+#define MARK_BITS 0x4000000u
+#define RS "RootConstants(num32BitConstants=8, b0), UAV(u0)"
+cbuffer Span : register(b0) {
+    uint first;
+    uint skew;
+    uint size;
+    uint pieces;
+    uint out_at;
+    uint compare;
+    uint page0;
+    uint filter;
+};
+RWByteAddressBuffer marks : register(u0);
+[RootSignature(RS)]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= pieces) return;
+    uint page = (page0 + first + id.x) & (MARK_BITS - 1u);
+    marks.InterlockedAnd((page >> 5u) * 4u, ~(1u << (page & 31u)));
+}
+"#;
+
+/// Frame pacing between presents since the last frame line: frames, frames
+/// over 50, 100 and 250 ms, the longest (us), and the last present (us since
+/// the process began).
+static PACING: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+fn pacing_now() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64 + 1
+}
+
+/// At each present: the time since the last one, counted ([`PACING`]).
+fn pacing_tick() {
+    let now = pacing_now();
+    let last = PACING[5].swap(now, Ordering::Relaxed);
+    if last == 0 {
+        return;
+    }
+    let us = now.saturating_sub(last);
+    PACING[0].fetch_add(1, Ordering::Relaxed);
+    for (i, limit) in [(1, 50_000), (2, 100_000), (3, 250_000)] {
+        if us > limit {
+            PACING[i].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    PACING[4].fetch_max(us, Ordering::Relaxed);
+}
+
+/// With the frame line: how even the frames were since the last one.
+fn pacing_line() {
+    let [frames, over50, over100, over250, longest] = [0, 1, 2, 3, 4].map(|i| PACING[i].swap(0, Ordering::Relaxed));
+    if frames > 0 {
+        tracing::info!(
+            frames,
+            over50,
+            over100,
+            over250,
+            longest_ms = longest as f64 / 1e3,
+            "frame pacing between presents since the last line"
+        );
+    }
+}
+
+/// Our compute shaders of the card copies compile (a compile error only
+/// shows at run time as copies kept on the CPU side, and memory runs out).
+#[cfg(all(test, windows))]
+#[test]
+fn card_shaders_compile() {
+    use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+    use windows::Win32::Graphics::Direct3D::ID3DBlob;
+    for (name, source) in [("compare", CARD_COMPARE), ("clear", CARD_CLEAR)] {
+        let (mut code, mut errors): (Option<ID3DBlob>, Option<ID3DBlob>) = (None, None);
+        // SAFETY: the source and names live through the call.
+        let made = unsafe {
+            D3DCompile(
+                source.as_ptr().cast(),
+                source.len(),
+                windows::core::s!("card"),
+                None,
+                None,
+                windows::core::s!("main"),
+                windows::core::s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        let text = errors.map(|e| unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(e.GetBufferPointer().cast::<u8>(), e.GetBufferSize())).into_owned()
+        });
+        assert!(made.is_ok(), "{name}: {text:?}");
+    }
+}
 
 /// The hash [`CARD_COMPARE`] gives of a piece with its flag.
 #[cfg(test)]
@@ -2396,15 +2523,16 @@ pub(crate) fn piece_hash(bytes: &[u8]) -> u32 {
 /// # Safety
 /// The list is open with the compare's root signature, pipeline and buffers
 /// set, and the pieces lie in the buffer.
-unsafe fn card_pass(list: &ID3D12GraphicsCommandList, span: &crate::shadow::CardSpan, size: u32, at: u32, mode: u32) {
+unsafe fn card_pass(list: &ID3D12GraphicsCommandList, span: &crate::shadow::CardSpan, size: u32, at: u32, mode: u32, marks: (u32, bool)) {
     const MOST: u32 = D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
     let mut done = 0;
     while done < span.pieces {
         let n = (span.pieces - done).min(MOST);
-        let constants = [span.first + done, span.skew, size, n, (at + done) * 4, mode];
+        let filter = if !marks.1 { 0 } else if marks_check() { 2 } else { 1 };
+        let constants = [span.first + done, span.skew, size, n, (at + done) * 4, mode, marks.0, filter];
         // SAFETY: the caller's.
         unsafe {
-            list.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
+            list.SetComputeRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
             list.Dispatch(n, 1, 1);
         }
         done += n;
@@ -2429,7 +2557,59 @@ fn rehash_runs() -> bool {
 /// Since the last frame-rate line, of our own passes over copies in the
 /// card's memory: hash passes after ranges were sent up, the pieces they
 /// hashed, and compare passes after the lists.
-static CARD_PASSES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+static CARD_PASSES: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// The bitmap of title pages shaders marked as written
+/// (`victory_shader::emit::SLOT_MARKS`): its host GPU address, made at first
+/// use (zeroed: a buffer of the card's own memory). It is never cleared.
+pub(crate) fn marks_gpu() -> Option<u64> {
+    marks_all().map(|m| m.1)
+}
+
+/// Write marks' check (`VICTORY_WRITE_MARKS_CHECK=1`, diagnostics): every
+/// piece is compared whole, and one that changed with its page unmarked is
+/// logged ([`missed_mark`]): where the marks miss a writer.
+fn marks_check() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WRITE_MARKS_CHECK").is_some_and(|v| v == "1"))
+}
+
+/// A compare result that says the piece changed with its page unmarked.
+fn missed_mark(word: u32, copy: &crate::shadow::Shadow, piece: u32) {
+    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if word != u32::MAX {
+        return;
+    }
+    let n = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+    if SAID.fetch_add(1, Ordering::Relaxed) < 60 || n.is_power_of_two() {
+        let page = u64::from(copy.first_page() + piece) << 16;
+        tracing::warn!(
+            page = format_args!("{page:#x}"),
+            copy = format_args!("{:#x}+{:#x}", copy.span().0, copy.span().1),
+            missed_so_far = n,
+            "write marks missed a write: a piece changed with its page unmarked"
+        );
+    }
+}
+
+/// The bitmap of [`marks_gpu`] itself.
+fn marks_buffer() -> Option<&'static ID3D12Resource> {
+    marks_all().map(|m| &m.0)
+}
+
+fn marks_all() -> Option<&'static (ID3D12Resource, u64)> {
+    static MARKS: OnceLock<Option<(ID3D12Resource, u64)>> = OnceLock::new();
+    MARKS
+        .get_or_init(|| {
+            let buffer = host()?.uav_buffer(u64::from(victory_shader::emit::MARK_BITS / 8))?;
+            name(&buffer, || "title pages shaders wrote (write marks)".into());
+            // SAFETY: a live buffer.
+            let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+            Some((buffer, gpu))
+        })
+        .as_ref()
+}
 
 /// Whether what shaders wrote to copies in the card's memory is merged
 /// into title memory on several threads (`VICTORY_WIDE_MERGE=1`; off by
@@ -2476,6 +2656,9 @@ struct CardRange {
     /// Looked at by `crate::picked`, and not declared: what is found changed
     /// there was written through a view nobody declared. Not landed.
     picked: bool,
+    /// Pieces of pages no shader marked are not read (write marks): only
+    /// writers that mark wrote the copy since its last plan.
+    filter: bool,
 }
 
 impl CardPlan {
@@ -2505,6 +2688,28 @@ struct CardTaken {
     /// Some bytes are to be copied from the CPU sides when the list is
     /// recorded: the packet goes before anything else is prepared.
     from_sides: bool,
+    /// The copies whose compare may skip unmarked pages ([`filterable`]).
+    filtered: Vec<usize>,
+}
+
+/// Of the copies declared for a submission, those whose compare may skip
+/// the pieces of pages no shader marked: write marks on, and nothing that
+/// sets no marks wrote them since their last plan (taken now, on the
+/// preparing side, before the next submission declares anything), and no
+/// write through views picked from the heap that nobody declared.
+fn filterable(declared: &[Declared], picked: &crate::picked::Ranges, unmarked: &[usize]) -> Vec<usize> {
+    if !victory_shader::emit::write_marks() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (shadow, _) in declared {
+        let key = std::sync::Arc::as_ptr(shadow) as usize;
+        let picked = picked.written.iter().any(|w| std::sync::Arc::ptr_eq(&w.0, shadow));
+        if !unmarked.contains(&key) && !picked {
+            out.push(key);
+        }
+    }
+    out
 }
 
 struct CardPlan {
@@ -2563,6 +2768,9 @@ enum Step {
 struct Deferred {
     /// Destination, source, bytes.
     copies: Vec<Step>,
+    /// Host copies written in this list by something that sets no write
+    /// marks (`victory_shader::emit::SLOT_MARKS`): their compare is whole.
+    unmarked: Vec<usize>,
     uploads: Vec<ID3D12Resource>,
     /// Upload buffers of [`HostList::upload`] that go back to [`UPLOADS_KEPT`]
     /// when the list is reset: buffer, mapping, size class.
@@ -4325,6 +4533,20 @@ fn declare_once() -> bool {
 
 /// The ranges the shaders of `runs` may write, per host copy, as declared.
 /// One list's lock at a time: a submission may name a list twice.
+/// The host copies a submission's lists wrote with something that sets no
+/// write marks ([`Deferred::unmarked`]).
+fn unmarked_copies(runs: &[&HostList]) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    for list in runs {
+        for &k in &list.deferred().unmarked {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out
+}
+
 fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
     let mut back: Vec<Declared> = Vec::new();
     // Where each copy is in it, and the ranges seen: dispatches declare the
@@ -4746,17 +4968,65 @@ impl Host {
             })?;
             #[cfg(feature = "diagnostics")]
             name(&pso, || crate::replay::play::COMPARE.into());
+            let clear = self.make_card_clear();
             Ok(CardWork {
                 sync: vec![list()?],
                 check: vec![list()?],
                 fetch: list()?,
                 root,
                 pso,
+                clear,
                 differs: (differs, data as usize, RESULTS),
                 fetched: None,
                 taken: 0,
                 out: 0,
             })
+        }
+    }
+
+    /// [`CARD_CLEAR`]'s root signature and pipeline; None if it does not build
+    /// (write marks then keep their bits, as the compare reads them).
+    fn make_card_clear(&self) -> Option<(ID3D12RootSignature, ID3D12PipelineState)> {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::Win32::Graphics::Direct3D::ID3DBlob;
+        let mut code: Option<ID3DBlob> = None;
+        // SAFETY: the source and names live through the call.
+        let made = unsafe {
+            D3DCompile(
+                CARD_CLEAR.as_ptr().cast(),
+                CARD_CLEAR.len(),
+                windows::core::s!("card clear"),
+                None,
+                None,
+                windows::core::s!("main"),
+                windows::core::s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                None,
+            )
+        };
+        if let Err(e) = made {
+            tracing::warn!(error = %e, "the clear of write marks could not be made: their bits stay");
+            return None;
+        }
+        let code = code?;
+        // SAFETY: the blob's own bytes; the root signature is inside it.
+        unsafe {
+            let bytes = std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());
+            let root: ID3D12RootSignature = self.device.CreateRootSignature(0, bytes).ok()?;
+            let pso: ID3D12PipelineState = self
+                .device
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: bytes.as_ptr().cast(),
+                        BytecodeLength: bytes.len(),
+                    },
+                    ..Default::default()
+                })
+                .ok()?;
+            Some((root, pso))
         }
     }
 
@@ -4772,13 +5042,14 @@ impl Host {
     /// `relay`).
     /// `picked`: ranges that may be written too, and ranges to look at
     /// (`crate::picked`).
-    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool) -> Option<CardPlan> {
+    fn card_before(&self, declared: &[Declared], picked: &crate::picked::Ranges, flown: bool, unmarked: &[usize]) -> Option<CardPlan> {
         use std::sync::Arc;
         if !crate::shadow::cards() {
             return None;
         }
         // The ranges this submission's shaders may write, per copy.
         let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
+        let filtered = filterable(&declared, picked, unmarked);
         let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
         // (Of a copy with a declared range here, that says it.)
         let looked: Vec<&crate::picked::Range> =
@@ -4820,7 +5091,7 @@ impl Host {
         let taking = crate::timeline::span("copies in the card's memory: taken");
         let own = if send::own() { send::take(self, &dirty) } else { None };
         taking.end();
-        Some(self.card_plan(work, dirty, &whole, own, declared, looked, flown, sent_as, order))
+        Some(self.card_plan(work, dirty, &whole, own, declared, looked, flown, sent_as, order, &filtered))
     }
 
     /// [`Host::card_before`] for a packet (`VICTORY_PIPE`), its first half, on
@@ -4830,12 +5101,13 @@ impl Host {
     /// bytes go into the submission's own memory. Nothing of the queue's
     /// order or of [`CARD_WORK`] is touched: [`Host::card_record`] does that
     /// on the sending thread.
-    fn card_take(&self, declared: &[Declared], picked: &crate::picked::Ranges, pending: u64) -> Option<CardTaken> {
+    fn card_take(&self, declared: &[Declared], picked: &crate::picked::Ranges, pending: u64, unmarked: &[usize]) -> Option<CardTaken> {
         use std::sync::Arc;
         if !crate::shadow::cards() {
             return None;
         }
         let declared: Vec<Declared> = declared.iter().filter(|(shadow, _)| shadow.carded()).cloned().collect();
+        let filtered = filterable(&declared, picked, unmarked);
         let declared = if crate::picked::lands() { crate::picked::with(declared, &picked.written) } else { declared };
         let looked: Vec<crate::picked::Range> =
             picked.looked.iter().filter(|l| !declared.iter().any(|(s, _)| Arc::ptr_eq(s, &l.0))).cloned().collect();
@@ -4864,14 +5136,14 @@ impl Host {
         // Bytes to send that were not taken out (no memory for them): the
         // list would copy them from the CPU sides when it is recorded.
         let from_sides = own.is_none() && dirty.iter().any(|(_, ranges)| !ranges.is_empty());
-        Some(CardTaken { declared, looked, dirty, whole, own, pending, from_sides })
+        Some(CardTaken { declared, looked, dirty, whole, own, pending, from_sides, filtered })
     }
 
     /// [`Host::card_take`]'s second half, on the sending thread, in the
     /// order of the queue: the send gets its number, the runs taken are
     /// noted as that send's, and the lists are recorded and the first sent.
     fn card_record(&self, taken: CardTaken, flown: bool) -> Option<CardPlan> {
-        let CardTaken { declared, looked, dirty, whole, own, pending, .. } = taken;
+        let CardTaken { declared, looked, dirty, whole, own, pending, filtered, .. } = taken;
         let mut order = relay().then(|| QUEUE_ORDER.lock().unwrap_or_else(|e| e.into_inner()));
         let sent_as = match order.as_mut() {
             Some(order) => {
@@ -4884,7 +5156,7 @@ impl Host {
         let mut work = CARD_WORK.lock().unwrap_or_else(|e| e.into_inner());
         let work = work.as_mut()?;
         let looked: Vec<&crate::picked::Range> = looked.iter().collect();
-        Some(self.card_plan(work, dirty, &whole, own, declared, looked, flown, sent_as, order))
+        Some(self.card_plan(work, dirty, &whole, own, declared, looked, flown, sent_as, order, &filtered))
     }
 
     /// The rest of [`Host::card_before`]: the list that brings the copies
@@ -4902,6 +5174,7 @@ impl Host {
         flown: bool,
         sent_as: u64,
         order: Option<std::sync::MutexGuard<'static, u64>>,
+        filtered: &[usize],
     ) -> CardPlan {
         use std::sync::Arc;
         let mut used: Vec<(bool, Prelude)> = Vec::new();
@@ -4999,6 +5272,7 @@ impl Host {
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    list.SetComputeRootShaderResourceView(4, marks_gpu().unwrap_or(work.differs.0.GetGPUVirtualAddress()));
                     for (shadow, ranges) in &dirty {
                         let (Some((_, Some(before), _)), size) = (shadow.card_sides(), shadow.card_hash_size()) else {
                             continue;
@@ -5031,7 +5305,7 @@ impl Host {
                         CARD_PASSES[0].fetch_add(runs.len() as u64, Ordering::Relaxed);
                         CARD_PASSES[1].fetch_add(runs.iter().map(|r| u64::from(r.pieces)).sum::<u64>(), Ordering::Relaxed);
                         for run in runs {
-                            card_pass(list, &run, size as u32, 0, 0);
+                            card_pass(list, &run, size as u32, 0, 0, (0, false));
                         }
                     }
                     #[cfg(feature = "diagnostics")]
@@ -5083,6 +5357,7 @@ impl Host {
                     at,
                     compared,
                     picked: false,
+                    filter: filtered.contains(&(Arc::as_ptr(shadow) as usize)),
                 });
                 if compared {
                     at += span.pieces;
@@ -5102,6 +5377,7 @@ impl Host {
                     at,
                     compared: true,
                     picked: true,
+                    filter: false,
                 });
                 at += span.pieces;
             }
@@ -5132,6 +5408,7 @@ impl Host {
                     list.SetComputeRootSignature(&work.root);
                     list.SetPipelineState(&work.pso);
                     list.SetComputeRootUnorderedAccessView(3, work.differs.0.GetGPUVirtualAddress());
+                    list.SetComputeRootShaderResourceView(4, marks_gpu().unwrap_or(work.differs.0.GetGPUVirtualAddress()));
                     for r in plan.ranges.iter().filter(|r| r.compared) {
                         let (Some((_, Some(before), _)), size) = (r.shadow.card_sides(), r.shadow.card_hash_size()) else {
                             continue;
@@ -5146,8 +5423,33 @@ impl Host {
                         // fetched again at every submission: 149 MB a frame
                         // fetched against 69, run 78).
                         let store = (flown || sync_land() && crate::land::on()) && !r.picked;
-                        card_pass(list, &r.span, size as u32, r.at, if store { 2 } else { 1 });
+                        card_pass(list, &r.span, size as u32, r.at, if store { 2 } else { 1 }, (r.shadow.first_page(), r.filter));
                         CARD_PASSES[2].fetch_add(1, Ordering::Relaxed);
+                        if r.filter {
+                            CARD_PASSES[3].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
+                        }
+                    }
+                    // The marks of the pieces looked at go: after every
+                    // compare of the list (copies may share a title page),
+                    // before the next submission's lists write again.
+                    if let (Some((root, pso)), Some(marks)) = (&work.clear, marks_buffer())
+                        && plan.ranges.iter().any(|r| r.compared && r.filter)
+                    {
+                        // Read by the compare as a shader resource (promoted
+                        // so in this list), written now.
+                        list.ResourceBarrier(&[transition(
+                            marks,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        )]);
+                        list.SetComputeRootSignature(root);
+                        list.SetPipelineState(pso);
+                        list.SetComputeRootUnorderedAccessView(1, marks.GetGPUVirtualAddress());
+                        for r in plan.ranges.iter().filter(|r| r.compared && r.filter) {
+                            let constants = [r.span.first, 0, 0, r.span.pieces, 0, 3, r.shadow.first_page(), 1];
+                            list.SetComputeRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
+                            list.Dispatch(r.span.pieces.div_ceil(64), 1, 1);
+                        }
                     }
                     list.Close()?;
                     list.cast()
@@ -5285,6 +5587,9 @@ impl Host {
                     .filter(|r| !r.picked)
                     .flat_map(|r| {
                         (0..r.span.pieces).map(move |p| {
+                            if r.compared && r.filter && let Some(&d) = differs.get((r.at + p) as usize) {
+                                missed_mark(d, &r.shadow, r.span.first + p);
+                            }
                             let flagged = !r.compared || differs.get((r.at + p) as usize).is_none_or(|&d| torn::flagged(d));
                             let wanted = suspects.map_or(flagged, |s| s.wanted((r.shadow.id(), r.span.first + p), flagged));
                             (std::sync::Arc::as_ptr(&r.shadow) as usize, r.span.first + p, wanted)
@@ -6593,7 +6898,7 @@ impl Host {
             }
             let declared = declared_writes(runs);
             let seq = pipe::next_seq();
-            let card = self.card_take(&declared, &picked, crate::shadow::pending_send(seq));
+            let card = self.card_take(&declared, &picked, crate::shadow::pending_send(seq), &unmarked_copies(runs));
             for (shadow, at, bytes) in batch.placed.drain(..) {
                 shadow.placed_copy(at, &bytes);
             }
@@ -6641,7 +6946,7 @@ impl Host {
             shadow.writing(*at, *len);
         }
         let declared = declared_writes(runs);
-        let card = self.card_before(&declared, &picked, flown);
+        let card = self.card_before(&declared, &picked, flown, &unmarked_copies(runs));
         // The sends are taken: from here on the references hold what the
         // copies in the lists put.
         for (shadow, at, bytes) in batch.placed.drain(..) {
@@ -7989,6 +8294,11 @@ impl HostList {
     ) {
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
+        // (Per list, not per copy: lists are recorded ahead of others'
+        // submission, on several threads.)
+        if !crate::draw::marked_now() && !deferred.unmarked.contains(&key.0) {
+            deferred.unmarked.push(key.0);
+        }
         if deferred.gpu_written.insert(key) || !declare_once() {
             deferred.copies.push(Step::GpuWrite(shadow.clone(), address, len));
         }
@@ -10227,11 +10537,12 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             split_line(frames);
             {
-                let [passes, pieces, compares] = [0, 1, 2].map(|i| CARD_PASSES[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                let [passes, pieces, compares, filtered] = [0, 1, 2, 3].map(|i| CARD_PASSES[i].swap(0, Ordering::Relaxed) as f64 / frames);
                 if passes + compares > 0.0 {
                     tracing::info!(
                         "our passes over copies in the card's memory per frame: {passes:.0} hash passes over {pieces:.0} pieces after \
-                         ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes",
+                         ranges were sent up (VICTORY_CARD_REHASH_RUNS=1 joins them: now {}), {compares:.0} compare passes, \
+                         {filtered:.0} of their pieces read only where shaders marked their page (VICTORY_WRITE_MARKS)",
                         if rehash_runs() { "on" } else { "off" }
                     );
                 }
@@ -10384,6 +10695,7 @@ impl Meter {
                     );
                 }
                 crate::wc::log(wc_sample);
+                pacing_line();
                 tracing::info!(
                     "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                      {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
@@ -10507,6 +10819,7 @@ impl Host {
         overlay: Option<(&ID3D12Resource, u32)>,
         frame: u64,
     ) -> Option<bool> {
+        pacing_tick();
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let planes = overlay.and_then(|(over, over_state)| {
