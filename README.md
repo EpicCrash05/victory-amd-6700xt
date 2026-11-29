@@ -80,7 +80,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 17:45 US Eastern)
+### 2026-11-29 (last updated 15:42 US Eastern)
 
 - **Fixes ported from other VIctory forks.**
   - Card steps learn the places the title writes after sending. This fixes the
@@ -92,14 +92,16 @@ One entry per day of work, newest first. The run-by-run measurements are in
   against 23.0-23.5, with better dips. On by default there.
 - **Every preset measured on both branches.** All are stable; the table and
   charts are above.
-- **Stutter measured.** A new frame-pacing line counts the frames over
-  50/100/250 ms. The hitches come from bursts of preparation on the CPU when
-  new areas stream in.
+- **Stutter measured and reduced.** A new frame-pacing line counts the frames
+  over 50/100/250 ms. The hitches come from bursts of preparation on the CPU
+  when new areas stream in. Without ray tracing, the texture pass no longer
+  triples its budget under a backlog: the slowest 10% of samples rose from
+  14.2 to 17.6-18.1 fps, and frames over 100 ms fell by a quarter to a half.
 - **Tried and left off**, each with its reason in the run log:
   - leaving out some of the title's barrier waits (the picture goes white at
     scene changes);
   - write marks (the picture goes darker; unfinished);
-  - render-target texture pass budgets;
+  - a smaller time budget for the texture pass (`VICTORY_TEXTURE_STAGE_MS`);
   - constant buffers in place (`VICTORY_PORT_CBV`, 4.3 fps).
 - **`hardware-rt`: the hang fixed.**
   - Hidden objects' degenerate transforms gave the card NaN instance bounds;
