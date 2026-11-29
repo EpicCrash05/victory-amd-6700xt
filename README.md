@@ -80,7 +80,16 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 15:42 US Eastern)
+### 2026-11-29 (last updated 17:51 US Eastern)
+
+- **The multi-second freeze at the world's load fixed.** Nearly every run had one
+  frame of 4-5.5 s about 45 s in: the title makes ~3,300 small buffers at once,
+  and each of our copies of one took two committed buffers made one after
+  another (~1.3 ms each). Copies up to 1 MiB are now placed in slots of shared
+  32 MiB heaps (`VICTORY_BUFFER_POOL=0` turns it off): 4,096 of them in 0.2 s.
+  The load's frame fell to 1.7 s without ray tracing (from 4.0-4.9 s) and to
+  0.66 s with it (from 1.3-5.6 s), and frames over 250 ms halved. On both
+  branches.
 
 - **Fixes ported from other VIctory forks.**
   - Card steps learn the places the title writes after sending. This fixes the
@@ -103,6 +112,12 @@ One entry per day of work, newest first. The run-by-run measurements are in
   - write marks (the picture goes darker; unfinished);
   - a smaller time budget for the texture pass (`VICTORY_TEXTURE_STAGE_MS`);
   - constant buffers in place (`VICTORY_PORT_CBV`, 4.3 fps).
+  - for the ray-tracing presets: card fills from a snapshot of learned pages,
+    every buffer in card memory, two-thread submission, and clean stamps under
+    renderer port #7. The first two bring the one-frame glitches back; none
+    raises fps.
+  - Write marks: the darker picture traced to the conditional atomic, but the
+    marking costs more than the compares it saves, so they stay off.
 - **`hardware-rt`: the hang fixed.**
   - Hidden objects' degenerate transforms gave the card NaN instance bounds;
     those instances are now left out. Shortcut runs now last.
@@ -114,8 +129,9 @@ One entry per day of work, newest first. The run-by-run measurements are in
   - Without ray tracing, the card is the limit (99% busy). About 17 ms of a
     43 ms Series S frame goes to the title's ~700 full waits for earlier
     shader writes, every one of them asked for by the title.
-  - With ray tracing, the CPU is the limit: ~49 ms of copies and ~21 ms of
-    waiting for flights per frame on the submitting thread. That is next.
+  - With ray tracing, our submission thread is the limit: ~107 ms of work a
+    frame, ~30 ms of it settles for title data the card writes. Removing the
+    waits alone does not help, because the preparing then fills the frame.
 
 ## How to run it
 

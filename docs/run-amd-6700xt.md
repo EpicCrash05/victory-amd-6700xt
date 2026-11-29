@@ -734,3 +734,22 @@ ReBAR is on on this PC. Baseline: run 156, 13.6 fps (the layer's line, last 20 r
   Series S 1080p ray tracing, Series X 1440p, Series S 1080p) and the options one by one (console, ray tracing,
   output, Series X render scale, relay, rebuild); `S` shows the settings `play-amd.ps1` would use. The last choices
   are kept in `%LOCALAPPDATA%\victory-belobug\launcher.json`.
+
+## 2026-11-29 evening: the multi-second freeze at the world's load (runs bp1, bpr1)
+
+- Nearly every run had one frame of 4-5.5 s some 45 s past Enter (srB 5.6 s, pc1 4.9 s, tc1 4.0 s). In that frame
+  the title makes ~3,300 small buffers at once, and each copy took two committed buffers (the PC's side and the
+  card's), each made, made resident and waited for until mapped: ~1.3 ms a buffer, one after another under the
+  buffer map's lock (750 a second in the log, from 17.0 to 21.1 s of srB). The residency waits themselves are not
+  it (2.5 s over a whole run).
+- New `crate::suballoc` (`VICTORY_BUFFER_POOL=0`: as before): a copy of up to 1 MiB is a placed buffer in a slot
+  of a 32 MiB heap per size class (64 KiB to 1 MiB), the heap made resident and waited for once. A slot let go
+  goes back through `retire` (after every submission running then). A slot used before is zeroed on the PC's side
+  and its card side marked dirty whole, so it starts as a committed buffer does.
+- Series S without ray tracing (bp1, against tc1/pc1): 4,096 copies placed in 0.2 s (66 ms making them); the
+  load's frame 1.7 s against 4.0-4.9 s; frames over 250 ms 7 against 13-14; 23.9 fps against 24.0-24.8 (the run
+  had the game window brought forward for a screenshot). What is left of the 1.7 s is the title recording the new
+  area's first frame (~1,700 pipelines bound for the first time; ours are made off the thread).
+- Series S with ray tracing on `hardware-rt` (bpr1, against srA/srB): the longest frame 0.66 s against 1.3-5.6 s,
+  p10 11.9 against 10.4-10.7, 17.3 fps against 17.8-18.4. The picture's brightness and one-frame flicker counts as
+  before.
