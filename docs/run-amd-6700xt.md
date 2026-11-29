@@ -795,3 +795,35 @@ Prepare.
   tracing.- Series S with ray tracing: 160 had 1 BIG (rts2, 16-18 fps), and 64 had 1 too (rts3, 12.2 fps). So the cap is
   for **Series X with ray tracing only**: `play-amd.ps1` sets 64 when the relay, ray tracing and series-x are all
   on, and keeps 160 otherwise.
+## 2026-11-29 afternoon: fixes from other forks (runs fk1-fk9)
+
+About twenty VIctory forks were read for fixes this tree lacks: upstream Marvisak/VIctory, crossducking/RAZDA4A-XEN,
+DexNom, fxceless, trustno1-coder/VIctory-NVIDIA, myokex, justr4mzi (also an RX 6700 XT tree), HexNomad23 (same base
+as this tree), 101Leafy, Fayberr, arnoudstorm, ITzNomadic, rorodev6, MTrv0 and others. What came over:
+
+| Change | From | Switch | Result here |
+|---|---|---|---|
+| Card steps learn the places the title writes after sending; submissions with a fill there wait | AvatarManz #434 by Jake (card_steps.rs `late`) | `VICTORY_CARD_STEPS_LEARN` (on) | **The relay's one-frame artifacts are gone at 160 lists**: fk8, OBS recording of the Series X ray-traced cutscene, 0 artifact frames (the detector's only BIG was the loading logo's fade), 12 pages learned. 10.4 fps against 7.8-9.2 with the 64 cap (fk5, fk6). `play-amd.ps1` keeps 160 again (64 only with `VICTORY_CARD_STEPS_LEARN=0`). |
+| 64-bit integer compares done on their dwords | upstream #1599 | none (translator version 4) | AMD's D3D12 compiler orders an i64 compare wrong when the operands share a dword. Correctness; Prepare (P) again after this build. |
+| Early depth for pixel programs the console tests first (`DB_SHADER_CONTROL` bit 12) | fxceless #907 via justr4mzi 51b78c378 | `VICTORY_EARLY_DEPTH=0` turns it off | The glass prepass no longer writes over characters in front of it. |
+| The title's ray-tracing skinning passes left out while the structure builder is off | edsuuu (upstream ab4571df0, c4690eecb) | `VICTORY_RT_SKIN=1` runs them | Presets without ray tracing only (see fk9 below). |
+| Full waits after nothing that writes left out | 101Leafy 610e45150 | `VICTORY_QUIET_WAITS=1` (off) | Stable (fk7), ~220 of the waits a frame left out, 9.0 fps against 9.2: no clear gain, off. |
+| Raw twins off 16 bytes made from the view's own dword (the trees that drop out for a frame) | AvatarManz #437 by lloyd | `VICTORY_TWIN_EXACT=1` (off) | **Not usable on Windows**: the upstream form is an invalid call, the device is removed 26-33 s in (fk1-fk4, 0x887A0001; justr4mzi turned it off for the same reason). Moving the descriptor in place instead (`move_raw`) is safe but moves nothing on this driver: the slot's bytes are driver pointers, not the descriptor (fk6). About 400 twins a frame stay null, so tree drop-outs remain. |
+
+Looked at and not taken: fxceless's ray-walker second-half look (this tree has it as `VICTORY_BVH_HALF`, no gain
+here), the zero-byte constant view fix (this tree already keeps 0), RAZDA4A-XEN's texture lifecycle work (their
+build gave no gain here before), static-sampler order (an NVIDIA driver cache issue), and the large squashed
+commits of HexNomad23 (no description to check them against).
+
+Later the same day: `VICTORY_CARD_STEPS_LEARN` costs where nothing needed it (Series S without ray tracing
+22.0 fps off, fk10, against 17.4 on, fk9), so `play-amd.ps1` turns it on only with the relay, ray tracing and
+Series X. The ray-tracing skinning skip measured no gain (fk11, 21.9 with the passes run). Every preset on
+both trees after this (4 minutes of the cutscene, relay on, Prepare first, all stable; Afterburner averages
+after loading in):
+
+| Preset | main | hardware-rt (VICTORY_HWRT off) |
+|---|---|---|
+| Series X, 1440p, ray tracing | 10.4 (fk8) | 9.9 (mx-fork-xrt) |
+| Series S, 1080p, ray tracing | 18.3 (mx-main-srt) | 18.4 (mx-fork-srt) |
+| Series X, 1440p, no ray tracing | 18.5 (mx-main-xno) | 16.7 (mx-fork-xno) |
+| Series S, 1080p, no ray tracing | 23.0 (fk10) | 22.4 (mx-fork-sno) |

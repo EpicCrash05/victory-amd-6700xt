@@ -1,0 +1,48 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 760 380' width='760' height='380' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>
+<rect width='760' height='380' fill='#fcfcfb'/>
+<text x='60' y='26' font-size='16' font-weight='600' fill='#1f1f1e'>Average frame rate by preset (RX 6700 XT, relay on)</text>
+<rect x='60' y='40' width='10' height='10' rx='2' fill='#2a78d6'/><text x='76' y='49' font-size='12' fill='#5f5e58'>main</text>
+<rect x='130' y='40' width='10' height='10' rx='2' fill='#eb6834'/><text x='146' y='49' font-size='12' fill='#5f5e58'>hardware-rt (its ray tracing switch off)</text>
+<line x1='60' x2='740' y1='310.0' y2='310.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='314.0' font-size='11' fill='#5f5e58' text-anchor='end'>0</text>
+<line x1='60' x2='740' y1='270.0' y2='270.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='274.0' font-size='11' fill='#5f5e58' text-anchor='end'>5</text>
+<line x1='60' x2='740' y1='230.0' y2='230.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='234.0' font-size='11' fill='#5f5e58' text-anchor='end'>10</text>
+<line x1='60' x2='740' y1='190.0' y2='190.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='194.0' font-size='11' fill='#5f5e58' text-anchor='end'>15</text>
+<line x1='60' x2='740' y1='150.0' y2='150.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='154.0' font-size='11' fill='#5f5e58' text-anchor='end'>20</text>
+<line x1='60' x2='740' y1='110.0' y2='110.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='114.0' font-size='11' fill='#5f5e58' text-anchor='end'>25</text>
+<line x1='60' x2='740' y1='70.0' y2='70.0' stroke='#e4e3df' stroke-width='1'/>
+<text x='52' y='74.0' font-size='11' fill='#5f5e58' text-anchor='end'>30</text>
+<line x1='60' x2='740' y1='70.0' y2='70.0' stroke='#5f5e58' stroke-width='1.5' stroke-dasharray='5 4'/>
+<text x='740' y='64.0' font-size='11' fill='#5f5e58' text-anchor='end'>the title's cap: 30 fps</text>
+<path d='M110.0,310.0 v-79.5 q0,-4 4,-4 h26 q4,0 4,4 v79.5 z' fill='#2a78d6'><title>Series X, 1440p|ray tracing: 10.4 fps</title></path>
+<text x='127.0' y='220.5' font-size='12' fill='#1f1f1e' text-anchor='middle'>10.4</text>
+<path d='M146.0,310.0 v-75.5 q0,-4 4,-4 h26 q4,0 4,4 v75.5 z' fill='#eb6834'><title>Series X, 1440p|ray tracing: 9.9 fps</title></path>
+<text x='163.0' y='224.5' font-size='12' fill='#1f1f1e' text-anchor='middle'>9.9</text>
+<text x='145.0' y='328.0' font-size='12' fill='#1f1f1e' text-anchor='middle'>Series X, 1440p</text>
+<text x='145.0' y='343.0' font-size='12' fill='#5f5e58' text-anchor='middle'>ray tracing</text>
+<path d='M280.0,310.0 v-142.8 q0,-4 4,-4 h26 q4,0 4,4 v142.8 z' fill='#2a78d6'><title>Series S, 1080p|ray tracing: 18.3 fps</title></path>
+<text x='297.0' y='157.2' font-size='12' fill='#1f1f1e' text-anchor='middle'>18.3</text>
+<path d='M316.0,310.0 v-143.4 q0,-4 4,-4 h26 q4,0 4,4 v143.4 z' fill='#eb6834'><title>Series S, 1080p|ray tracing: 18.4 fps</title></path>
+<text x='333.0' y='156.6' font-size='12' fill='#1f1f1e' text-anchor='middle'>18.4</text>
+<text x='315.0' y='328.0' font-size='12' fill='#1f1f1e' text-anchor='middle'>Series S, 1080p</text>
+<text x='315.0' y='343.0' font-size='12' fill='#5f5e58' text-anchor='middle'>ray tracing</text>
+<path d='M450.0,310.0 v-144.4 q0,-4 4,-4 h26 q4,0 4,4 v144.4 z' fill='#2a78d6'><title>Series X, 1440p|no ray tracing: 18.5 fps</title></path>
+<text x='467.0' y='155.6' font-size='12' fill='#1f1f1e' text-anchor='middle'>18.5</text>
+<path d='M486.0,310.0 v-129.6 q0,-4 4,-4 h26 q4,0 4,4 v129.6 z' fill='#eb6834'><title>Series X, 1440p|no ray tracing: 16.7 fps</title></path>
+<text x='503.0' y='170.4' font-size='12' fill='#1f1f1e' text-anchor='middle'>16.7</text>
+<text x='485.0' y='328.0' font-size='12' fill='#1f1f1e' text-anchor='middle'>Series X, 1440p</text>
+<text x='485.0' y='343.0' font-size='12' fill='#5f5e58' text-anchor='middle'>no ray tracing</text>
+<path d='M620.0,310.0 v-179.9 q0,-4 4,-4 h26 q4,0 4,4 v179.9 z' fill='#2a78d6'><title>Series S, 1080p|no ray tracing: 23.0 fps</title></path>
+<text x='637.0' y='120.1' font-size='12' fill='#1f1f1e' text-anchor='middle'>23.0</text>
+<path d='M656.0,310.0 v-175.4 q0,-4 4,-4 h26 q4,0 4,4 v175.4 z' fill='#eb6834'><title>Series S, 1080p|no ray tracing: 22.4 fps</title></path>
+<text x='673.0' y='124.6' font-size='12' fill='#1f1f1e' text-anchor='middle'>22.4</text>
+<text x='655.0' y='328.0' font-size='12' fill='#1f1f1e' text-anchor='middle'>Series S, 1080p</text>
+<text x='655.0' y='343.0' font-size='12' fill='#5f5e58' text-anchor='middle'>no ray tracing</text>
+<line x1='60' x2='740' y1='310.0' y2='310.0' stroke='#5f5e58' stroke-width='1'/>
+<text x='14' y='190.0' font-size='11' fill='#5f5e58' transform='rotate(-90 14 190.0)' text-anchor='middle'>frames per second</text>
+</svg>

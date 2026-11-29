@@ -141,6 +141,9 @@ pub(crate) struct Translated {
     pub(crate) stores: bool,
     /// Whether it can store through raw addresses ([`stores_by_address`]).
     pub(crate) stores_by_address: bool,
+    /// Whether it can store anywhere a later command may read, textures
+    /// included ([`writes`]).
+    pub(crate) writes: bool,
     /// Whether it stores through a view it picks from the heap by an index,
     /// once asked (`crate::picked`).
     pub(crate) picks: std::sync::atomic::AtomicU8,
@@ -227,6 +230,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         _ => None,
     });
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
+    let writes = stores || programs.iter().any(writes);
     let used = programs
         .into_iter()
         .find(|p| {
@@ -245,6 +249,7 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         tables,
         stores,
         stores_by_address,
+        writes,
         picks: Default::default(),
     })
 }
@@ -305,6 +310,42 @@ fn of_builder(shaders: &[Arc<Shader>]) -> bool {
     c.part(FourCC::DXIL)
         .and_then(|part| victory_shader::native_programs(part.data).ok())
         .is_some_and(|programs| programs.iter().any(victory_shader::spill::is_spilled))
+}
+
+/// Whether a compute container is one of the title's ray-tracing skinning
+/// programs: they pose every animated mesh (and its motion) once more, only
+/// for the ray-tracing structures. The container holds its entry point's
+/// name: the 30 entry points named `CSComputeSkinning*` are `bvh_skinning`'s;
+/// the picture's own skinning is `CS_PedStandardSkinning*`,
+/// `CS_PosOnlyLodSkinning*` and the cloth's `computeclothSkinning`
+/// (edsuuu's skip, upstream ab4571df0 and c4690eecb).
+#[cfg(windows)]
+fn skins_for_rays(bytes: &[u8]) -> bool {
+    const NAME: &[u8] = b"CSComputeSkinning";
+    bytes.windows(NAME.len()).any(|w| w == NAME)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn ray_skinning_programs_are_known_by_name() {
+    assert!(skins_for_rays(b".. CSComputeSkinningRigidVelocity_1c34db0a_Wrapped .."));
+    assert!(!skins_for_rays(b".. CS_PedStandardSkinning_3_00aa11bb_Wrapped .."));
+    assert!(!skins_for_rays(b"computeclothSkinning"));
+}
+
+/// Whether a dispatch of `this` is left out because it only feeds the
+/// ray-tracing structures, which are not built: the structure builder is off
+/// (`VICTORY_BVH_BUILDER` not 1), so nothing reads what they write.
+/// `VICTORY_RT_SKIN=1` runs them anyway.
+#[cfg(windows)]
+pub(crate) fn skips_rt_skin(this: This) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    !this.is_null()
+        && pipeline(this).rt_skin
+        && *ON.get_or_init(|| {
+            std::env::var_os("VICTORY_BVH_BUILDER").is_none_or(|v| v != "1")
+                && std::env::var_os("VICTORY_RT_SKIN").is_none_or(|v| v != "1")
+        })
 }
 
 /// `VICTORY_BVH_QUARANTINE=1`: what the structure builder's stages store
@@ -420,6 +461,20 @@ fn stores_by_address(program: &victory_shader::NativeProgram) -> bool {
     })
 }
 
+/// Whether a console program can store to a texture (an image store or
+/// atomic), or code that does not decode: with [`stores`], whether a later
+/// command may read what it wrote.
+#[cfg(windows)]
+fn writes(program: &victory_shader::NativeProgram) -> bool {
+    use victory_shader::gfx10::{Encoding, decode};
+    let Ok(code) = decode(&program.code) else {
+        return true;
+    };
+    code.iter().any(|i| {
+        i.encoding == Encoding::Mimg && i.name().is_none_or(|n| n.contains("store") || n.contains("atomic"))
+    })
+}
+
 #[repr(C)]
 struct Pipeline {
     object: Object,
@@ -435,6 +490,10 @@ struct Pipeline {
     /// One of the ray-tracing structure builder's ([`Builder`]).
     #[cfg(windows)]
     builder: bool,
+    /// One of the title's skinning passes for the ray-tracing structures
+    /// ([`skins_for_rays`]).
+    #[cfg(windows)]
+    rt_skin: bool,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
@@ -604,6 +663,8 @@ fn hand_out(
         host,
         #[cfg(windows)]
         builder,
+        #[cfg(windows)]
+        rt_skin: shaders.iter().any(|s| s.stage == "compute" && skins_for_rays(&s.container)),
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });

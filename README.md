@@ -37,24 +37,35 @@ This is a tree of other people's work with more on top.
   same title behaves under another layer; no code of it is here.
 - This build's changes were made with [Claude Code](https://claude.com/claude-code).
 
-## Status (2026-11-29)
+## Status (2026-11-29, evening)
 
 Tested on one machine: Windows 11, AMD Radeon RX 6700 XT 12 GB (ReBAR on), a
 20-thread CPU, 32 GB RAM, a 1440p monitor.
 
-| Preset (`Launcher.cmd`) | Frame rate | Notes |
-|---|---|---|
-| Series X, 1440p, ray tracing | ~10-12 fps | stable; the relay keeps 64 lists in the air (more gave one-frame glitches) |
-| Series S, 1080p (FidelityFX), ray tracing | ~16-18 fps | stable |
-| Series X, 1440p, no ray tracing | ~20 fps | stable |
-| Series S, 1080p (FidelityFX), no ray tracing | ~23-25 fps | stable; the card is the limit (99 % busy) |
+All eight runs below: the same 4-minute cutscene, relay on, shaders and pipelines made ahead (**P**), stable
+(no crash). Averages of MSI Afterburner's 2-second samples after loading in (runs fk8, fk10, mx-*).
+
+| Preset (`Launcher.cmd`) | `main` | `hardware-rt` | Notes |
+|---|---|---|---|
+| Series X, 1440p, ray tracing | **10.4 fps** | 9.9 fps | 160 lists in the air with card steps learning (was 64, ~9 fps) |
+| Series S, 1080p (FidelityFX), ray tracing | **18.3 fps** | 18.4 fps | |
+| Series X, 1440p, no ray tracing | **18.5 fps** | 16.7 fps | |
+| Series S, 1080p (FidelityFX), no ray tracing | **23.0 fps** | 22.4 fps | the card is the limit (99 % busy) |
+
+![Average frame rate by preset on both branches](docs/images/fps-by-preset.svg)
+
+![Series X with ray tracing through the cutscene, before and after the card-steps fix](docs/images/series-x-rt-relay.svg)
+
+The gap to the title's 30 fps is the translation's cost on the card, not the card itself: the title's
+~480 full waits for earlier work a frame (each drains the card) and the ray walkers emulated in shader
+code are the biggest parts. Those are what the next work goes after.
 
 | Area | State |
 |---|---|
 | Boot, menus, cutscenes | work, 30 fps where the title asks for 30 |
 | The world | renders; ray-traced light and reflections with ray tracing on |
 | Load-in freezes | gone once shaders and pipelines are made ahead (**P** in the launcher): 177 s of waiting in a 24-minute session before, about 5 s in 5 minutes after |
-| One-frame glitches with ray tracing (exploding meshes, light jumps) | gone on Series X with the relay's 64-list cap; the cause underneath is not found yet |
+| One-frame glitches with ray tracing (exploding meshes, light jumps) | fixed: the title rewrites some constant buffers after a submission that reads them was sent; those places are learned and such submissions wait (`VICTORY_CARD_STEPS_LEARN`, from AvatarManz #434) |
 | Known wrong | some trees and far objects pop in and out; a light flicker in some low-light scenes without ray tracing |
 
 The measurements behind each line, run by run, are in
@@ -113,9 +124,13 @@ tools, and your own dump of the title.
 - **Shaders and pipelines made ahead** (`play-amd.ps1 -Prepare`, **P**): every
   shader translated and every pipeline earlier runs drew with made, under the
   preset's own settings.
-- **The relay's list cap with ray tracing on Series X** (64, not 160): found by
-  recording the same cutscene with OBS and counting one-frame glitches frame by
-  frame for each setting.
+- **Fixes from other forks** (2026-11-29): card steps learning where the title
+  writes after sending (the relay's one-frame glitches), 64-bit compares on their
+  dwords (AMD's compiler orders them wrong), early depth for pixel programs the
+  console tests first, and the ray-tracing skinning passes left out when ray
+  tracing is off. Found by recording the same cutscene with OBS and counting
+  one-frame glitches frame by frame; every source is in
+  [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md).
 - **The F1 settings menu**, sharing its settings file with the launcher.
 - **Test tools** (`scripts\trial-amd.ps1`, `scripts\timing-diff.ps1`,
   `scripts\rga-survey.ps1`): unattended timed runs with GPU and CPU sensors,

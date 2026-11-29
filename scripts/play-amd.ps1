@@ -107,7 +107,17 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # Without ray tracing (Series S) 160 had 1 such frame in 4 minutes, as 48 did, at 23.3 fps against 17.5.
 # Then 64 (runs rtx16-17): none either, 11.3 and 9.9 fps against 9.2-9.9 with 48.
 # Series S with ray tracing (run rts3): 64 had 1 such frame, as 160 did (rts2), at 12.2 fps against 16-18: for Series X only.
-if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
+# The cause underneath, found in another fork (AvatarManz #434 by Jake, card_steps.rs `late`): the title
+# writes some constant buffers again after a submission that reads them was sent, and a submission sent
+# far ahead read the old bytes (skinned meshes thrown off). Those places are now learned at landing and a
+# submission with a fill there waits (VICTORY_CARD_STEPS_LEARN, on). With it, 160 lists again (run fk8,
+# OBS recording): no such frame in 4 minutes, 10.4 fps against 7.8-9.2 with 64 (fk5, fk6).
+# It costs where nothing needed it: Series S without ray tracing 22.0 fps with it off (fk10), 17.4 on (fk9).
+# So it is on only for Series X with ray tracing and the relay, where it replaces the 64 cap; off elsewhere.
+# VICTORY_CARD_STEPS_LEARN=0 there brings the artifacts back, and the cap with it.
+if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
+    if ($More['VICTORY_CARD_STEPS_LEARN'] -eq '0') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
+} else { $settings.VICTORY_CARD_STEPS_LEARN = '0' }
 if ($NoAmbient) { $settings.VICTORY_AMBIENT = '0' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 if ($ShowSettings) { $settings.GetEnumerator() | Sort-Object Name | Format-Table -AutoSize | Out-String | Write-Host; "console: $Console"; return }

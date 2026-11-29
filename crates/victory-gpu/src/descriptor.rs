@@ -748,7 +748,18 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::port_descriptors::line(frames);
-    let [twins, moved, lost] = [0, 1, 2].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    let quiet = crate::draw::QUIET_LEFT.swap(0, std::sync::atomic::Ordering::Relaxed);
+    if quiet > 0 {
+        tracing::info!(
+            "full waits after nothing that writes, per frame: {:.0} ({}; VICTORY_QUIET_WAITS=1 leaves them out)",
+            quiet as f64 / frames,
+            if std::env::var_os("VICTORY_QUIET_WAITS").is_some_and(|v| v == "1") { "left out" } else { "kept" }
+        );
+    }
+    let [twins, moved, lost, exact] = [0, 1, 2, 3].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    if exact > 0 {
+        tracing::info!(exact, "raw twins not on 16 bytes moved in their descriptor outside the staged slots (VICTORY_TWIN_EXACT=0: null views), since the last line");
+    }
     if twins > 0 {
         tracing::info!(
             "raw twins of buffer views made per frame (VICTORY_RAW_VIEWS=0: none): {:.0}, of them {:.1} that do not begin on 16 bytes ({:.1} null)",
