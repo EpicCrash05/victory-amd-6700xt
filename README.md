@@ -71,6 +71,47 @@ code are the biggest parts. Those are what the next work goes after.
 The measurements behind each line, run by run, are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md).
 
+## Progress log
+
+One entry per day of work, newest first. The run-by-run measurements are in
+[docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
+`docs/hw-ray-tracing-plan.md`).
+
+### 2026-11-29 (last updated 17:45 US Eastern)
+
+- **Fixes ported from other VIctory forks.**
+  - Card steps learn the places the title writes after sending. This fixes the
+    one-frame exploding meshes and light jumps with ray tracing on Series X at
+    160 lists: 10.4 fps, where the old 64-list cap gave ~9.
+  - 64-bit compares done on their dwords (an AMD compiler bug).
+  - Early depth for pixel programs the console tests first.
+- **Copy queue for uploads** without ray tracing: Series S 23.6-24.0 fps
+  against 23.0-23.5, with better dips. On by default there.
+- **Every preset measured on both branches.** All are stable; the table and
+  charts are above.
+- **Stutter measured.** A new frame-pacing line counts the frames over
+  50/100/250 ms. The hitches come from bursts of preparation on the CPU when
+  new areas stream in.
+- **Tried and left off**, each with its reason in the run log:
+  - leaving out some of the title's barrier waits (the picture goes white at
+    scene changes);
+  - write marks (the picture goes darker; unfinished);
+  - render-target texture pass budgets;
+  - constant buffers in place (`VICTORY_PORT_CBV`, 4.3 fps).
+- **`hardware-rt`: the hang fixed.**
+  - Hidden objects' degenerate transforms gave the card NaN instance bounds;
+    those instances are now left out. Shortcut runs now last.
+  - Dynamic bottom levels are refit in place.
+  - Measured: on the RX 6700 XT the card's own ray tracing does not yet beat
+    the emulated walkers, because the mirror slows them about six-fold. It
+    stays off by default.
+- **Where the time goes.**
+  - Without ray tracing, the card is the limit (99% busy). About 17 ms of a
+    43 ms Series S frame goes to the title's ~700 full waits for earlier
+    shader writes, every one of them asked for by the title.
+  - With ray tracing, the CPU is the limit: ~49 ms of copies and ~21 ms of
+    waiting for flights per frame on the submitting thread. That is next.
+
 ## How to run it
 
 You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader

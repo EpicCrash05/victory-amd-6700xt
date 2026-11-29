@@ -73,9 +73,9 @@ pub const SLOT_FAULTS: u8 = 253;
 /// bit of each 64 KiB title page it may touch (bit `page % MARK_BITS`). Bits
 /// are never cleared: the host's compare of a copy in the card's memory skips
 /// the pieces no shader ever marked (`victory-gpu` `CARD_COMPARE`).
-pub const SLOT_VIEW_TABLE: u8 = 252;
+pub const SLOT_VIEW_TABLE: u8 = 250;
 /// See [`SLOT_VIEW_TABLE`].
-pub const SLOT_MARKS: u8 = 251;
+pub const SLOT_MARKS: u8 = 249;
 /// Bits of the [`SLOT_MARKS`] bitmap: 64 KiB pages of 4 TiB of title address space.
 pub const MARK_BITS: u32 = 1 << 26;
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
