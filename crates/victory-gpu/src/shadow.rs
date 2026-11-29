@@ -106,6 +106,9 @@ pub(crate) struct Shadow {
     /// and the bytes from the buffer's first byte to `start` (the heap
     /// begins on a 64 KiB line; a title buffer need not).
     place: Option<(windows::Win32::Graphics::Direct3D12::ID3D12Heap, u64)>,
+    /// The heap slots `buffer` and the card side are placed in
+    /// ([`crate::suballoc`]), retired when the copy goes.
+    slots: Vec<crate::suballoc::Slot>,
 }
 
 /// What a copy in the card's memory ([`cards`]) has beside the buffer
@@ -409,7 +412,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// copy, if the copy is to be there: [`cards`] is on, the size is within
 /// [`card_limits`] and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64) -> Option<ID3D12Resource> {
+fn card_for(size: u64) -> Option<(ID3D12Resource, Option<(crate::suballoc::Slot, bool)>)> {
     let there = card_room_for(size);
     if there.is_some() || !card_all() || size >= 1 << 30 {
         return there;
@@ -421,7 +424,7 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     }
     let (buffer, _) = host.shared_buffer(size)?;
     CARD_BYTES[0].fetch_add(size, Ordering::Relaxed);
-    Some(buffer)
+    Some((buffer, None))
 }
 
 /// Whether every title buffer's copy has two sides, however small
@@ -439,7 +442,7 @@ fn card_all() -> bool {
 }
 
 /// [`card_for`] in the card's own memory.
-fn card_room_for(size: u64) -> Option<ID3D12Resource> {
+fn card_room_for(size: u64) -> Option<(ID3D12Resource, Option<(crate::suballoc::Slot, bool)>)> {
     if !cards() {
         return None;
     }
@@ -491,11 +494,15 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
         CARD_CAPPED[1].fetch_add(size, Ordering::Relaxed);
         return None;
     }
+    // Small ones in a slot of a shared heap (`crate::suballoc`).
+    if let Some(placed) = crate::suballoc::buffer(crate::suballoc::Kind::Card, size) {
+        return Some((placed.buffer, Some((placed.slot, placed.reused))));
+    }
     let buffer = host.uav_buffer(size);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
     }
-    buffer
+    buffer.map(|b| (b, None))
 }
 
 /// The most bytes of windows outside buffers whose copies go to the card's
@@ -3007,6 +3014,9 @@ static LIVE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 
 impl Drop for Shadow {
     fn drop(&mut self) {
+        for slot in std::mem::take(&mut self.slots) {
+            crate::host::retire(slot);
+        }
         if self.place.is_some() {
             // Never counted with the copies (`Shadow::placed`).
             crate::inplace::gone(self.window, self.len);
@@ -3721,6 +3731,7 @@ impl Shadow {
             changes_only: Default::default(),
             mapped: false,
             place: None,
+            slots: Vec::new(),
         }
     }
 
@@ -5943,12 +5954,35 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
             entry.shadow = Some(Arc::new(Shadow::placed(placed, key.0, len, false)));
             return entry.shadow.clone();
         }
-        let (buffer, data) = host()?.shared_buffer(size)?;
+        let mut slots = Vec::new();
+        // Small ones in a slot of a shared heap (`crate::suballoc`): made
+        // one at a time, committed ones held this lock ~1.3 ms each.
+        let (buffer, data) = match crate::suballoc::buffer(crate::suballoc::Kind::Shared, size) {
+            Some(placed) => {
+                let mut data = std::ptr::null_mut();
+                // SAFETY: a buffer in a heap the CPU maps.
+                unsafe { placed.buffer.Map(0, None, Some(&mut data)) }.ok()?;
+                let data = data.cast::<u8>();
+                if placed.reused {
+                    // SAFETY: the `size` bytes just mapped; nothing else
+                    // holds the slot.
+                    unsafe { std::ptr::write_bytes(data, 0, size as usize) };
+                }
+                slots.push(placed.slot);
+                (placed.buffer, data)
+            }
+            None => host()?.shared_buffer(size)?,
+        };
         crate::host::name(&buffer, || format!("title buffer {:#x}+{len:#x}", key.0));
         // A big one, with `cards`: shaders get a buffer in the card's own
         // memory, and the one just made is the CPU's side.
+        let mut card_reused = false;
         let (buffer, card) = match card_for(size) {
-            Some(on_card) => {
+            Some((on_card, slot)) => {
+                if let Some((slot, reused)) = slot {
+                    card_reused = reused;
+                    slots.push(slot);
+                }
                 crate::host::name(&on_card, || format!("title buffer {:#x}+{len:#x} on the card", key.0));
                 tracing::info!(
                     start = format_args!("{:#x}", key.0),
@@ -5984,6 +6018,14 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
         }
         let mut shadow = Shadow::new(buffer, data, gpu, key.0, len);
         shadow.card = card;
+        shadow.slots = slots;
+        if card_reused && let Some(card) = &shadow.card {
+            // The card side of a slot used before holds another copy's
+            // bytes where a committed buffer is zero: all of it goes up
+            // once, from the CPU's side (zero but for what is copied in).
+            card.dirty.lock().unwrap_or_else(|e| e.into_inner()).push((0, size as usize));
+            card.touched.store(true, Ordering::Release);
+        }
         let shadow = Arc::new(shadow);
         if shadow.card.is_some() {
             carded(&shadow);

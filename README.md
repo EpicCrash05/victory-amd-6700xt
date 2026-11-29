@@ -77,7 +77,16 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 17:20 US Eastern)
+### 2026-11-29 (last updated 17:51 US Eastern)
+
+- **The multi-second freeze at the world's load fixed.** Nearly every run had one
+  frame of 4-5.5 s about 45 s in: the title makes ~3,300 small buffers at once,
+  and each of our copies of one took two committed buffers made one after
+  another (~1.3 ms each). Copies up to 1 MiB are now placed in slots of shared
+  32 MiB heaps (`VICTORY_BUFFER_POOL=0` turns it off): 4,096 of them in 0.2 s.
+  The load's frame fell to 1.7 s without ray tracing (from 4.0-4.9 s) and to
+  0.66 s with it (from 1.3-5.6 s), and frames over 250 ms halved. On both
+  branches.
 
 - **Fixes ported from other VIctory forks.**
   - Card steps learn the places the title writes after sending. This fixes the

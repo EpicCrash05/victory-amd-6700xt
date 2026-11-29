@@ -2628,7 +2628,7 @@ fn marks_all() -> Option<&'static (ID3D12Resource, u64)> {
 /// (opened under their one lock) and sent up whole to the card before the
 /// next submission: 28 ms of a 113 ms frame for some 56 MB on the 6700 XT
 /// (run 77), 8 threads no faster (run 76).
-fn shared_wc() -> bool {
+pub(crate) fn shared_wc() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_SHARED_WC").is_some_and(|v| v == "1"))
 }
