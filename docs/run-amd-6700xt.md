@@ -864,3 +864,16 @@ after loading in):
   Series S without ray tracing (pc1): 16.6% of frames over 50 ms, 177 over 100 ms in four minutes. The worst
   windows are those where the preparing (copies 60-140 MB a frame, the heap pass's textures 10-41 ms) takes 40-50 ms
   of a frame; settles are not it (0.4 ms a frame). `VICTORY_TEXTURE_STAGE_MS=10` (from 250): no better (st10).
+
+## 2026-11-29 evening: stutter and the ray-tracing presets (runs tc0, tc1, tcx, xt1, pcb1, ht0, ht4)
+
+- `VICTORY_TEXTURE_CATCHUP=0` (the texture pass keeps its plain budget under a backlog instead of three times it):
+  Series S without ray tracing 24.4 and 24.8 fps against 24.0, the slowest tenth of samples 17.6 and 18.1 against
+  14.2, frames over 100 ms 102 and 130 against 177 in four minutes; recorded (tc1): the same picture. With ray
+  tracing worse (tcx: 9.3 fps, more frames over 250 ms). `play-amd.ps1` sets it without ray tracing.
+- Series X with ray tracing is the CPU's limit, not the card's: in timing runs the card's work per frame is 59.6 ms
+  with ray tracing against 51.9 without (ht0, ht4; the ray walkers 8.1 ms of the difference), but the submitting
+  thread spends ~49 ms a frame copying (118 MB) and ~21 ms waiting for flights (card steps learning's waits for a
+  learned page). More threads (`WIDE_THREADS=18`, `LAND_THREADS=12`, `VIEW_THREADS=12`, xt1): 9.1 fps, no gain.
+  `VICTORY_PORT_CBV=1` (constant buffers in place): 4.3 fps (pcb1). What would help: fills of learned pages that do
+  not wait for every flight.
