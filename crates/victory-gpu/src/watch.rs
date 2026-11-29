@@ -1539,15 +1539,37 @@ pub(crate) fn stamp_says_clean(start: usize, end: usize, clean: Option<(usize, u
     let Some(clean) = clean else {
         return false;
     };
-    if !clean_stamp() || port_journal() || !stamp_covers(clean, start, end) {
+    if !clean_stamp() || port_journal() && !stamp_port7() || !stamp_covers(clean, start, end) {
         return false;
     }
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     // Read holding the journal shared: without renderer port #7 every note is
     // made holding it alone, so none is half made now, and every one made
-    // before is in the table.
+    // before is in the table. With port #7 a note is made holding the parts of
+    // its pages: those of the range are held too (for reading), so a note of
+    // one of its pages under way is done first and in the table. (Notes of
+    // other pages of the same 2 MiB may come meanwhile: they only make the
+    // answer "not clean".)
     let j = journal();
-    j.ahead.holds(first, last) && STAMPS.newest(first, last) <= clean.2
+    if !j.ahead.holds(first, last) {
+        return false;
+    }
+    if port_journal() {
+        let _held = j.notes.hold(shards_of(first, last), false);
+        return STAMPS.newest(first, last) <= clean.2;
+    }
+    STAMPS.newest(first, last) <= clean.2
+}
+
+/// Whether copies' stamps are made and read with renderer port #7 on too
+/// (`VICTORY_CLEAN_STAMP_PORT7=1`, off): each under a hold of the range's parts
+/// for reading. Series X with ray tracing (run cs1): ~4,700 refreshes a frame
+/// answered by their stamp, but the preparing no faster (63.8 ms a frame
+/// against 48.9, xq1) and 8.5 fps against 9.8-10.4: the exact look was not what
+/// took the time, and the holds cost.
+fn stamp_port7() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CLEAN_STAMP_PORT7").is_some_and(|v| v == "1"))
 }
 
 /// Whether the stamp `clean` holds `[start, end)`.
@@ -1572,9 +1594,24 @@ pub(crate) fn nothing_new_noted(start: usize, end: usize, base: usize, copied: &
     let Some(taken) = first.checked_sub(base).and_then(|from| copied.get(from..last - base)) else {
         return (false, None);
     };
+    if port_journal() && !stamp_port7() {
+        let same = (ranged != 0 || taken.iter().all(|&at| at != 0))
+            && j.notes.each(first, last, |page, write| write <= taken[page - first].max(ranged));
+        return (same, None);
+    }
+    if port_journal() {
+        // (Renderer port #7: the range's notes and the stamp's number read
+        // under one hold of its parts, so no note of its pages lands between
+        // them; see [`stamp_says_clean`].)
+        let held = j.notes.hold(shards_of(first, last), false);
+        let same = (ranged != 0 || taken.iter().all(|&at| at != 0))
+            && held.range(first, last).into_iter().all(|(page, write)| write <= taken[page - first].max(ranged));
+        let newest = same.then(|| STAMPS.newest(first, last));
+        return (same, newest);
+    }
     let same = (ranged != 0 || taken.iter().all(|&at| at != 0))
         && j.notes.each(first, last, |page, write| write <= taken[page - first].max(ranged));
-    let newest = (same && !port_journal()).then(|| STAMPS.newest(first, last));
+    let newest = same.then(|| STAMPS.newest(first, last));
     (same, newest)
 }
 

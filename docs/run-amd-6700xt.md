@@ -877,3 +877,33 @@ after loading in):
   learned page). More threads (`WIDE_THREADS=18`, `LAND_THREADS=12`, `VIEW_THREADS=12`, xt1): 9.1 fps, no gain.
   `VICTORY_PORT_CBV=1` (constant buffers in place): 4.3 fps (pcb1). What would help: fills of learned pages that do
   not wait for every flight.
+- New `VICTORY_LEARN_SNAPSHOT=1` (off): a submission whose card-side fills read a learned page is taken anyway,
+  those fills reading the title's bytes copied into the list's upload memory when it is sent. Run ls1 (Series X,
+  ray tracing, recorded): the waits for flights went from ~40 ms a frame to 0, but 10.5 fps (against 9.8-10.4), and
+  the exploding meshes came back (4 BIG, dark slabs over characters). So the waits were not what limited the frame,
+  and the learned pages do not hold all the title rewrites late. Left off.
+- Write marks, the darker picture found (recorded runs me0-me2, all with `VICTORY_WRITE_MARKS_CHECK=1`, the bright
+  stretch's mean brightness against 119-126 without marks, 97-99 with them): `VICTORY_WRITE_MARKS_EMIT=none` (no
+  marking code) 113.8; `=load` (the table and bitmap read, no atomic) 119.1; `=select` (the atomic always, OR of the
+  bit or 0, no branch of its own) 116.9. So the darker picture is the atomic in a branch of its own after a read of
+  the same bitmap (the driver's compiler, not found further). But the marking costs more than the compares it saves:
+  24.8 fps without marks (tc1), 22.5 / 21.0 / 20.0 with them before anything is skipped, against ~3 ms of compares
+  a frame to win. Write marks stay off; not worth more here.
+
+## 2026-11-29 late afternoon: the ray-tracing presets' submission thread (runs pp1, ca1, cs1, srA, srB, bi1, wt3)
+
+- Series X with ray tracing: our submission thread works ~107 ms a frame (36 without ray tracing), so the title
+  waits ~40 ms a frame at presents. Of it ~30 ms is settles for fills of upload memory that read what flights
+  write (the learned pages), the rest preparing.
+- `VICTORY_PIPE=1` (prepared and sent on two threads): 10.1 fps (pp1), no gain.
+- `VICTORY_CARD_ALL=1` with `VICTORY_CARD_BUFFERS_MB=1536` (every title buffer's copy two-sided, refreshes ordered on
+  the queue), learning off, 160 lists (ca1): 10.6 fps, frames over 100 ms 427 against 831, but the one-frame
+  artifacts back (an exploded mesh at 4:14, light jumps): one-sided copies are not the whole cause. Left off.
+- `VICTORY_CLEAN_STAMP=1` (set by `play-amd.ps1`) did nothing with renderer port #7 on: stamps were never made. New
+  `VICTORY_CLEAN_STAMP_PORT7=1` (off) makes and reads them under a hold of the range's parts: ~4,700 refreshes a
+  frame answered by the stamp (cs1), but the preparing 63.8 ms a frame against 48.9 and 8.5 fps: no gain.
+- Series S with ray tracing, the copy queue and the plain texture budget (srB) against the default (srA): 18.2
+  against 17.8 fps, about the same stutter: left as it is.
+- Without ray tracing, our indirect clamps' waits out (`VICTORY_BARRIER_TEST=indirect`, unsafe; bi1): 24.2 fps, no
+  gain: they cost nothing that shows. Timing (wt3): the card's frame 46.6 ms (title 38.1, preludes 5.4, compares
+  3.1).

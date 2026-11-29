@@ -8050,6 +8050,12 @@ impl<'a> Lower<'a> {
             self.unmarked_writes = true;
             return;
         };
+        // (`VICTORY_WRITE_MARKS_EMIT`: `none` emits nothing, `load` the reads
+        // without the atomic: to find what of the marking changes a picture.)
+        let emit = std::env::var("VICTORY_WRITE_MARKS_EMIT").unwrap_or_default();
+        if emit == "none" {
+            return;
+        }
         let at = self.begin_guarded(guard);
         let c = self.cur;
         let i32t = self.s.t.i32;
@@ -8101,6 +8107,16 @@ impl<'a> Lower<'a> {
             if i == 1 {
                 let other = self.s.m.cmp(c, pred::NE, n, bits[0]);
                 clear = self.s.m.bin(c, Bin::And, clear, other);
+            }
+            if emit == "load" {
+                continue;
+            }
+            if emit == "select" {
+                // (No branch of its own: an OR of the bit where clear, else of 0.)
+                let iu = self.s.m.undef(i32t);
+                let value = self.s.m.select(self.cur, clear, bit, zero);
+                self.s.op(self.cur, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[bitmap, k2, word, iu, iu, value]);
+                continue;
             }
             let inner = self.begin_guarded(Some(clear));
             let iu = self.s.m.undef(i32t);

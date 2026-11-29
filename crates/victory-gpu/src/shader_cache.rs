@@ -131,6 +131,7 @@ fn build() -> [u8; 32] {
             "VICTORY_WIDE_ALL",
             "VICTORY_EARLY_DEPTH",
             "VICTORY_WRITE_MARKS",
+            "VICTORY_WRITE_MARKS_EMIT",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

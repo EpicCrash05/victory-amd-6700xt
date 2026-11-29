@@ -701,6 +701,10 @@ fn fill_to(runs: &[&HostList], step: (usize, usize)) -> Option<FillTo> {
 struct Op {
     from: (Arc<Shadow>, usize),
     len: usize,
+    /// A fill of a page the title writes after sending ([`late`]) taken from
+    /// a copy of its bytes made now ([`late::snapshot`]), not from the host
+    /// copy, which later submissions refresh before this one may run.
+    snap: bool,
     /// Its place in the buffer between.
     at: u64,
     level: u32,
@@ -727,6 +731,8 @@ fn record(
     list: &ID3D12GraphicsCommandList,
     between: &ID3D12Resource,
     reads: &[(&ID3D12Resource, u64, u64, u64)],
+    // (Upload memory: read in the state it always has, no transition.)
+    plain_reads: &[(&ID3D12Resource, u64, u64, u64)],
     writes: &[(&ID3D12Resource, u64, u64, u64)],
 ) {
     let common = D3D12_RESOURCE_STATE_COMMON;
@@ -763,7 +769,7 @@ fn record(
         } else {
             list.ResourceBarrier(&[transition(between, constants, dest)]);
         }
-        for &(buffer, offset, at, len) in reads {
+        for &(buffer, offset, at, len) in reads.iter().chain(plain_reads) {
             list.CopyBufferRegion(between, at, buffer, offset, len);
         }
         list.ResourceBarrier(&barriers);
@@ -884,6 +890,16 @@ mod late {
     pub(super) fn on() -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_STEPS_LEARN").is_none_or(|v| v != "0"))
+    }
+
+    /// Whether a submission whose fills read a learned page is still taken,
+    /// those fills reading a copy of the title's bytes made when it is sent
+    /// (`VICTORY_LEARN_SNAPSHOT=1`), instead of waiting for every flight to
+    /// land: with ray tracing on Series X the waits were ~21 ms a frame of
+    /// the submitting thread (runs mx-fork-xrt, fk8).
+    pub(super) fn snapshot() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_LEARN_SNAPSHOT").is_some_and(|v| v == "1"))
     }
 
     /// Whether the title was found writing a page of `[from, to)` late.
@@ -1062,6 +1078,7 @@ impl Host {
         // Every fill of the submission, taken or not: one done on the CPU is
         // done now too, not after the wait ([`late`]).
         if late::on()
+            && !late::snapshot()
             && does.iter().any(|d| matches!(*d, Does::Fill { src, len, .. } if late::written(src, src + len)))
         {
             late::COUNTS[2].fetch_add(1, Ordering::Relaxed);
@@ -1158,9 +1175,14 @@ impl Host {
                     None => continue,
                 },
             };
+            let snap = late::on()
+                && late::snapshot()
+                && matches!(does[i], Does::Fill { .. })
+                && late::written(src, src + len);
             ops.push(Op {
                 from: (from, src),
                 len,
+                snap,
                 at,
                 level,
                 to,
@@ -1200,15 +1222,38 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         own.list.note_op(|| format!("{} copies of title memory done on the card, {end} bytes (VICTORY_CARD_STEPS)", ops.len()));
         let levels = ops.iter().map(|op| op.level).max().unwrap_or(0);
+        // The learned fills' bytes, copied now into upload memory of the list
+        // ([`Op::snap`]): (buffer, offset in it) by place.
+        let mut snapped: HashMap<(usize, usize), (ID3D12Resource, u64)> = HashMap::default();
+        for op in ops.iter().filter(|op| op.snap) {
+            if snapped.contains_key(&(op.from.1, op.len)) {
+                continue;
+            }
+            let Some((buffer, gpu, data)) = own.list.scratch_held(op.len as u64) else {
+                return Err("no upload memory for a learned fill");
+            };
+            // SAFETY: `len` bytes of the list's upload memory.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(data, op.len) };
+            if !crate::host::read_into(op.from.1 as *const u8, bytes) {
+                return Err("a learned fill's bytes are not readable");
+            }
+            // SAFETY: a live buffer.
+            let offset = gpu - unsafe { buffer.GetGPUVirtualAddress() };
+            snapped.insert((op.from.1, op.len), (buffer, offset));
+        }
         for level in 0..=levels {
             let mut reads = Vec::new();
+            let mut plain_reads = Vec::new();
             let mut writes = Vec::new();
             for op in ops.iter().filter(|op| op.level == level) {
                 let len = op.len as u64;
                 let read = (&op.from.0.buffer, op.from.0.offset(op.from.1 as u64), op.at, len);
                 // (Each place once.)
                 if places.remove(&(Arc::as_ptr(&op.from.0) as usize, op.from.1, op.len, level)).is_some() {
-                    reads.push(read);
+                    match snapped.get(&(op.from.1, op.len)).filter(|_| op.snap) {
+                        Some((buffer, offset)) => plain_reads.push((buffer, *offset, op.at, len)),
+                        None => reads.push(read),
+                    }
                 }
                 match &op.to {
                     To::Copy(to, dst) => writes.push((&to.buffer, to.offset(*dst as u64), op.at, len)),
@@ -1216,7 +1261,7 @@ impl Host {
                     To::Slot(..) => {}
                 }
             }
-            record(level == 0, &own.list.list, &own.between, &reads, &writes);
+            record(level == 0, &own.list.list, &own.between, &reads, &plain_reads, &writes);
         }
         // What the fills read, read back ([`late`]): each place once, and
         // where its bytes are in the buffer between.
@@ -1746,10 +1791,11 @@ mod tests {
             &own.list.list,
             &own.between,
             &[(&a, 33, 0, 100), (&a, 2000, 256, 100), (&a, 5001, 512, 7), (&a, 9, 1024, 4)],
+            &[],
             &[(&a, 2000, 0, 100), (&a, 33, 256, 100), (&b, 77, 512, 7)],
         );
         // A level behind it, of what it wrote.
-        record(false, &own.list.list, &own.between, &[(&b, 77, 2048, 7)], &[(&b, 1077, 2048, 7)]);
+        record(false, &own.list.list, &own.between, &[(&b, 77, 2048, 7)], &[], &[(&b, 1077, 2048, 7)]);
         own.list.close();
         // A list behind it that uses the buffers in other ways.
         let next = host.new_list().unwrap();
