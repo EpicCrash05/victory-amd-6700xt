@@ -1,0 +1,797 @@
+# VIctory on an RX 6700 XT 12 GB (2026-11-27)
+
+Driver 32.0.21045.29003 (2026-11-16), Windows 11, 32 GB of RAM. The tree
+this fork started from was tuned with the relay on an RX 7900 XTX (RDNA3);
+this card is RDNA2.
+
+How this tree was made to run on an AMD Radeon RX 6700 XT, what was fixed, and
+every test run behind the choices in `scripts\play-amd.ps1`.
+
+## How to play
+
+Double-click **`Play.cmd`** in this folder. It reads the game folder from
+`victory.toml`, builds the layer first if `target\diag\victory.exe` is not
+there (`Play.cmd -Build` rebuilds it after changes), starts the title with
+`scripts\play-amd.ps1` and keeps a log of the run in
+`%LOCALAPPDATA%\victory-belobug\logs`. Or by hand:
+
+```powershell
+scripts\play-amd.ps1 -Exe D:\Games\title\game_scarlett_master.exe
+```
+
+Press Enter at the first screen. Defaults: Series S profile, the relay and
+sending-ahead off. `-Console series-x` for the sharper profile,
+`-Relay` to try the relay again (it crashes this card, see below),
+`-ShowSettings` to print what would be set and start nothing.
+
+## What was wrong
+
+### 1. Two D3D12 errors the debug layer reported every frame (fixed)
+
+- **A UAV descriptor read through an SRV table** (`id=646`): the stand-in for
+  the indirect light (`crate::ambient`) found the scene's depth by its table
+  slot and accepted an *unordered access* view there. Its root signature
+  declares an SRV range, static descriptors. NVIDIA reads it anyway; on AMD a
+  descriptor of the wrong type is undefined and can fault.
+  Fix: `draw.rs`, `table_view` returns a view only if its kind is the one
+  asked for (the stand-in is then skipped for that dispatch).
+- **A buffer read as a root SRV while in `COPY_DEST`** (`id=538`): the up-copy
+  check (`VICTORY_FETCH_CHECK=1`, set by `play-8gb.ps1`) leaves the copies it
+  looked at in `COPY_DEST`; when nothing else was sent to one, the hash pass
+  read it in that state. Fix: `host\send.rs` and `host.rs` transition every
+  hashed copy to `NON_PIXEL_SHADER_RESOURCE` before the hash pass, sent to or
+  only looked at. `play-amd.ps1` does not set `VICTORY_FETCH_CHECK` at all.
+
+Both errors are gone in every run since (0 of each).
+
+### 2. The device lost 40-75 s after the title starts loading (worked around)
+
+`DXGI_ERROR_DEVICE_RESET`, "the hardware took an unreasonable amount of time
+on a *different* Device Context", no page fault, no unfinished list in the
+breadcrumbs, always just as the title starts drawing its first scene (frames
+go from 33 ms to over a second). The memory budget the system gives the card
+is usually cut a second or two before (that is the hang starting; TDR is 2 s).
+
+**Cause: submissions sent ahead of the card** (`VICTORY_LATE_WAIT`, which
+`VICTORY_RELAY` turns on). With it, any stage, every run was lost. Without it,
+no run was. Which part of sending ahead hangs this card is **not found yet**;
+see "Ruled out" below.
+
+## The runs
+
+"Bare" runs set only the settings named (and the paths); the others use the
+launcher of their time. Times are seconds after Enter at the first screen.
+
+| Run | Settings | Result |
+|---|---|---|
+| user's | `play-8gb.ps1` (relay 2, NVIDIA settings) | lost |
+| 1 | `play-amd` first version (relay 2), both D3D12 fixes | lost |
+| 2 | + keep-awake queue off | lost |
+| 3 | + relay copy queue and uploads ahead off | lost |
+| 4 | Series S | lost |
+| 5 | Wallpaper Engine closed | lost |
+| 6 | `VICTORY_RELAY=0` | **stable**, 3.1 fps |
+| 7 | relay 2, `VICTORY_LATE_WAIT=2` (present waits) | lost |
+| 8 | relay 2, `VICTORY_CARD_STEPS=0` | lost, 36 s |
+| 9 | `VICTORY_RELAY=1` | lost, 36 s |
+| 10 | relay 2, `VICTORY_LATE_WAIT=1` | lost, 47 s |
+| 11 | bare: `VICTORY_RELAY=2` only | lost, 43 s |
+| 12 | bare: relay 2, `VICTORY_LATE_WAIT=0` (copy-back thread, no sending ahead) | **stable** 4 min, 3.1 fps |
+| 13 | bare: `VICTORY_RELAY=0`, `VICTORY_LATE_WAIT=3` (sending ahead, no relay) | lost, 45 s |
+| 14 | bare: relay 2, `VICTORY_LATE_MET_WRITES=0` (new switch) | lost, 55 s |
+| 15 | bare: relay 2, both sweeps off | lost, 41 s |
+| 16 | bare: relay 2, `VICTORY_LATE_WAIT_LISTS=24` | lost, 50 s |
+| 17 | bare: relay 2, `VICTORY_LATE_WAIT_WRITES=0` | lost, 75 s |
+| 19 | bare: relay 0, `VICTORY_VIEW_BYTES=0` | **stable**, 3.1 fps (no gain) |
+| 20 | bare: relay 0, Series S | **stable**, 4.6 fps (steady) |
+| 21 | bare: relay 0, Series X, `VICTORY_OUTPUT=1920x1080` | **stable**, 4.6 fps (drops to 2) |
+| 22 | bare: Series S, `VICTORY_CARD_TIMES=1` (relay on by default) | lost, 36 s |
+| 23 | `play-amd` defaults, Series S | **stable** 5 min, 4.5 fps |
+| 24 | `play-amd` defaults, Series X | **stable** 5 min, 3.1 fps |
+| 25 | defaults, Series S, `VICTORY_CARD_TIMES=1` | **stable**, 4.4 fps |
+| 26 | + `VICTORY_CARD_BUFFERS_MIN_KB=32`, `_MB=1024` | **stable**, **5.4 fps** (now a default) |
+| 27 | + `VICTORY_CARD_WINDOWS_MB=2048` | stable, 5.3 fps (no gain) |
+| 28 | + `VICTORY_WINDOWS_BAR_MB=2048` instead | stable, 5.3 fps (no gain) |
+| 29 | **`play-amd` final defaults** (Series S, card buffers) | **stable 10 min, 0 errors, 5.4 fps** (5.1-5.7) |
+| 30 | + `VICTORY_PORT_DESCRIPTORS`, `_GUARD`, `_JOURNAL` | stable, 5.5 fps but dips to 4.6 (left off) |
+| 31 | relay 2, `VICTORY_D3D12_DRED=1` (full breadcrumbs, every list) | lost, 43 s; still no unfinished list, no page fault |
+| 32 | relay 2, `VICTORY_WAIT_RESIDENT=0` | lost, 38 s |
+| 33-35 | relay 2 under AMD Radeon GPU Detective | never left the title screen (a Windows Security dialog held the focus) |
+| 36 | relay 2 under Radeon GPU Detective, `VICTORY_KEYS` for Enter | lost, 37 s; RGD: "error trying to collect a trace", no dump |
+| 37 | relay 2, `VICTORY_LATE_WAIT_LISTS=1` (one list in the air) | lost, 38 s |
+| 38 | relay 2, `VICTORY_CARD_ALL=1` (every buffer copy two-sided) | lost, 44 s |
+| 39 | relay 2, `VICTORY_CARD_ALL=1`, `VICTORY_WINDOWS_OWN=1` | lost, 46 s |
+| 40 | relay 2, `VICTORY_SLOTS_SETTLE=1` (new: slot passes wait for flights) | lost, 43 s |
+| 41 | relay 2, `VICTORY_LATE_EACH=1` (new: every submission settled at once) | lost, 44 s |
+| 42 | relay 0, `VICTORY_LATE_WAIT=1`, `VICTORY_LATE_EACH=1` (launcher) | lost, 45 s |
+| 43 | relay 2, `VICTORY_SEND_OWN=0` (no scatter pass) | lost, 41 s |
+| 44 | bare: `VICTORY_LATE_WAIT=1`, `VICTORY_LATE_EACH=1` | stable 5 min |
+| 45-54 | the same plus halves of the launcher's settings | 4 stable, 6 lost at 56-89 s, with no one setting common to the losses |
+| 55 | **`play-amd` defaults, rebuilt with every fix** | **stable 10 min, 0 errors, 5.3 fps** (4.9-5.6) |
+| 56 | Series X, `VICTORY_OUTPUT=1600x900` | stable, 3.5 fps |
+| 57 | Series S, `VICTORY_OUTPUT=1280x720` | the title stops: its upscaler wants 1920x1080 on Series S |
+| 58 | `VICTORY_CARD_AWAKE=1` | 5.1 fps: the keep-awake queue never started with the relay off |
+| 59 | `VICTORY_CARD_AWAKE=1`, after `host.rs` starts it on that path too | **stable 6 min, 8.6 fps** (7.2-8.8) |
+| 61 | **`play-amd` defaults (now with the card kept awake)** | **stable 10 min, 0 errors, 8.4 fps** (7.9-8.7) |
+| 62 | + ports 2, 6, 7 | stable, 8.5 fps (noise) |
+| 63 | + `VICTORY_VIEW_BYTES=0` | stable, 8.4 fps |
+| 64 | + `VICTORY_LAND_THREADS=8` | stable, 8.4 fps; copying back still 33 ms |
+| 65 | + `VICTORY_LAND_THREADS=8`, `VICTORY_LAND_SKIP=1` | stable, 8.4 fps |
+| 66 | + `VICTORY_CARD_BUFFERS_MB=2048` | stable, 8.3 fps; still 1017 MB of card copies (every buffer that qualifies is there already) |
+| 67 | + `VICTORY_CARD_BUFFERS_MB=3072`, `_MIN_KB=16` | stable, 8.4 fps |
+| 68 | `VICTORY_RELAY=2`, `VICTORY_LATE_WAIT=0` (the relay's copy-back side alone) | stable, 8.4 fps |
+| 69 | relay 2, `VICTORY_LIST_POOL=0` (host lists not used again) | lost, 38 s |
+| 70 | bare: `VICTORY_LATE_WAIT=3`, `VICTORY_WAIT_RESIDENT=0` (the drawing queue is the title's only context) | lost, 43 s |
+| 71 | defaults, `VICTORY_STAGE_TIMES=1` | per frame: 41 ms waiting for the card, 34.5 copying back (30 on the processor), 8.5 copies in the card's memory, 4.1 the write watch |
+| 72 | + `VICTORY_CARD_WINDOWS_MB=2048` | 8.3 fps (no gain) |
+| 73 | + `VICTORY_PORT_CONSTANTS=1` | 8.7 fps; the 174 MB heap no longer compared on the CPU (365 MB a frame); copying back 32 ms |
+| 74 | + `VICTORY_RESIDENT=count` | 1 copy (12.6 MB) could keep its output on the card: not worth building |
+| 75 | **defaults + `VICTORY_PORT_CONSTANTS=1`** (now a default) | **stable 10 min, 0 errors, 8.9 fps** (8.0-9.2) |
+| 76 | + `VICTORY_WIDE_MERGE=1` | stable 5 min, 8.7 fps: copying back 33-35 ms, no faster on 8 threads |
+| 77 | defaults, copying back timed by part | 8.8 fps; copying back 33 ms: 4.8 waiting for the fetch, 28 merging (each piece read, merged a byte at a time, put back through the guards under their one lock, then sent up whole again) |
+| 78 | + `VICTORY_SYNC_LAND=1` (new: merged as the relay lands) | stable 5 min, 0 errors, 11.0 fps: merging 8.5 ms, 20 MB a frame sent up against 139, but 149 MB fetched against 69 (the card's hashes of merged pieces went stale) |
+| 79 | the same, the compare storing its hashes | **stable 5 min, 0 errors, 12.6 fps** (10.8-13.1): copying back 10.5 ms, 68-84 MB fetched; now a default |
+| 80 | A/B: `VICTORY_PORT_GUARD`, `_PORT_JOURNAL`, `_ASK_SPREAD` | stable 6 min; every combination 75-82 ms against 75 with all off: left off |
+| 81 | A/B: `VICTORY_GROUP_SKIP` (new), `VICTORY_JOIN_BARRIERS` | stable 6 min; 78.5-80.2 ms, all four within noise: left off. The title's 692 barrier groups a frame all read as the PC's layout; only 55 follow no write |
+| 82 | `TdrDelay=8` (set as admin, rebooted) + `-Relay` | **lost the card 35 s after Enter**, as the world began drawing: `DXGI_ERROR_DEVICE_RESET`, no breadcrumbs, the log still being written 2 s before. The longer timeout changed nothing: not a timeout |
+| 83 | defaults, after the reboot | stable 4 min, 11.8 fps (84.8 ms), copying back 13.8 ms |
+| 84 | + `VICTORY_LAND_THREADS=8`, `VICTORY_WIDE_THREADS=12` (new), `VICTORY_VIEW_THREADS=8` | **stable 4 min, 12.3 fps** (81.4 ms): copying back 10 ms, refreshes no faster; now defaults |
+| 85-86 | relay under AMD's Radeon Developer Panel (crash mode, enhanced), the second with `VICTORY_HOLD_ON_LOSS=60` (new) | lost at 34 s; no dump either time ("error trying to collect a trace") |
+| 87 | relay, RivaTuner and MSI Afterburner closed | lost at 35 s: not them |
+| 88 | relay, `VICTORY_D3D12_DEBUG=1` | lost at 39 s. The debug layer: "Kernel memory failure"; at the loss every submission of ours had finished and the submitting thread had been idle 1 s. Windows logged no display-driver timeout (event 4101) for any loss tonight: not a hang |
+| 89 | relay, the process sampled every 1.5 s from outside | private memory 8.6 -> 22 GB and the card's memory in the PC's RAM 1.3 -> 7.5 GB in the 10 s before the loss |
+| 90 | relay, page files raised from 10 to 32 GB each (commit limit 51 -> 96 GB) | **lost at 39 s with 57 GB left to commit: not the commit limit**. 6 GB of RAM free at the loss |
+| 91 | relay under the panel's command line, after AMD's `AddUserToGroup.bat` (ETW key added) and a reboot | lost; the panel never connected |
+| 92 | relay under the Radeon Developer Panel's window, Crash Analysis, hardware crash analysis on | lost at about 35 s; **the panel: "exited with no crash detected"**. The driver saw no GPU crash, hang or fault: the device was removed on Windows' side, every thread of ours finding it gone at its next call |
+| 93 | relay under a Windows GPU kernel trace (`wpr -start GPU`) | lost at 41 s; **the trace names the cause** (see "The relay's loss: found") |
+| 94 | relay + `VICTORY_WINDOWS_BAR_MB=4096` (windows in the card's memory, no PC side) | lost at 33 s; the card's memory in use 8 -> 10 GB, so windows did move: not enough |
+| 95 | relay + windows in the card + `VICTORY_SHARED_WC=1` (new test switch: every `shared_buffer` write-combined) | lost at 47 s: not enough either |
+| 96 | relay + `VICTORY_LIST_IDLE_MOST=48` (new) | lost at 44 s; host lists alive unchanged (~1,125) |
+| 97 | relay off under a kernel trace | segment 2 peaks at 1.20 GB. The 1 MiB command memory chunks: 632 at the start (a host list for each of the title's lists), 405 as the world loads (preludes) |
+| 98-102 | `VICTORY_LAZY_HOSTS=1` (new), its first versions | a double close fixed; it needs thin lists, which only the relay turns on |
+| 103 | relay + lazy hosts, empty recordings give their host list back | **58 s** (lost); host lists alive at the title screen 793 -> 176 |
+| 104 | + `VICTORY_LIST_IDLE_MOST=24` | **69 s**, in the world at 11-17 fps (lost) |
+| 105 | + `VICTORY_LATE_WAIT_LISTS=96` | **191 s** (lost); ~1,050 host lists still alive: held by the retire lag |
+| 106 | + `VICTORY_BURY_LAG=16` | **stable 6 min, 11.6 fps** (relay off ran 8.9 in run 99, both without the user's power limit); ~510 host lists alive |
+
+## Ruled out: a preemption timeout (run 82) and the commit limit (run 90)
+
+With the drawing queue as the process's only GPU context (run 70) the device
+is still reset (`DXGI_ERROR_DEVICE_RESET`: another context's fault), with no
+page fault, no unfinished breadcrumb, and nothing Radeon GPU Detective can
+take. What fits every run: when the desktop compositor (DWM) or another
+process needs the card, Windows asks it to preempt the title's work; if that
+takes longer than the timeout, the card is reset and the waiting context is
+the one named. Without sending ahead the card stands idle between the ~40
+submissions of a frame, so nothing ever has to be preempted; sending ahead
+keeps it busy without gaps (fewer gaps, rarer losses, with
+`VICTORY_LATE_EACH`), and the losses begin as the first scene's long
+dispatches do. Not proven.
+
+**The test:** raise `TdrDelay` (HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers,
+DWORD seconds, default 2; needs an administrator and a restart) to 8 and run
+`scripts\play-amd.ps1 -Relay`. A loss that goes away or comes much later is a
+timeout, not a hang. **If so, the fix in the layer:** make room for the
+compositor without giving up the overlap: split long title submissions,
+or cap how long work is queued ahead (`VICTORY_LATE_WAIT_LISTS` counts lists,
+not time: a cap in card milliseconds, from the card's timestamps, is the
+change), or let the card idle a moment every few milliseconds.
+
+Where an 8.4 fps frame goes (about 116 ms, run 61): 36 ms preparing, 42 ms
+on the card, 33 ms copying back what shaders wrote (56 MB), one after the
+other on the submitting thread. Overlapping them is what the relay does; on
+this card it stays off until its loss is understood.
+
+(Runs 12-22 were meant to use the launcher and ran bare: a slip in the test
+script, found at run 22. Their relay results stand, since bare means the relay's
+own default, stage 2.)
+
+## What the tools say about the loss
+
+- Full device-removed data (every command of every list breadcrumbed, run 31):
+  no list unfinished, no page fault. The card was not stuck in anything we
+  sent on the drawing queue.
+- AMD's Radeon GPU Detective (run 36) attached to the title's device and,
+  at the loss, could not collect a trace: it captures a hang in the
+  process's own work, which this is not, by Windows' account too.
+- One list in the air at a time (run 37) is lost as 256 are: not a full
+  queue starving another context.
+
+- Every submission settled as soon as it is sent (`VICTORY_LATE_EACH=1`,
+  runs 41-54): nothing of ours runs on the card while the next is prepared,
+  and the card is still lost, later (56-89 s) and not every run. Bisecting the
+  launcher's settings under it found no one setting: the loss is a matter of
+  chance there, more likely the more is sent ahead. With sending ahead off,
+  14 of 14 runs (4-10 min) were stable.
+
+So something sending ahead does on the CPU side, not the card's work itself,
+leads to the loss. What is left to look at: when the title is told its work
+ran (fence signals and bottom-of-pipe values set behind flights by the relay
+thread), and memory the card reads being changed or let go while a
+submission runs.
+
+## Ruled out as the cause of the loss
+
+The keep-awake compute queue; the copy queues (relay fetches, uploads ahead);
+Wallpaper Engine; the card's memory (Series S has more room and was lost the
+same); presenting ahead of the card; the steps done on the card; the relay's
+copy-back thread itself (run 12); waits met by a flight's bottom-of-pipe
+write; the sweeps that let idle copies go; the number of lists in the air
+(even one); flights with bottom-of-pipe writes; the wait for new memory to
+be mapped; tiled textures (off: no `UpdateTileMappings` in any run).
+
+Not ruled out, as it needs an administrator: RivaTuner (RTSS, runs elevated,
+hooks the title's presents), and a longer GPU timeout (`TdrDelay`, HKLM, needs
+a restart) to tell a long stall from a true hang.
+
+## Speed
+
+Median frame rate in the first five minutes of play (frames below 25 fps,
+i.e. not menus), relay off:
+
+| | fps |
+|---|---|
+| Series X | 3.1 |
+| Series X, `VICTORY_OUTPUT=1920x1080` | 4.6, with drops to 2 |
+| Series S | 4.5 |
+| Series S, title buffers on the card | 5.4 |
+| the same, the card kept awake | 8.4-8.6 |
+| and the constants heap read in place | 8.9 |
+| **and what shaders wrote merged as the relay lands it (the launcher now)** | **12.6** |
+
+**The card's clocks.** With the relay off the card stands idle while each of
+some 30 submissions a frame is prepared, the driver takes that for a light
+load and the clocks fall (seen by the user: low with the relay off, high with
+it). `VICTORY_CARD_AWAKE=1` keeps a small compute dispatch running on a queue
+of its own between submissions, but it was started only from the paths that
+send ahead; `host.rs` now starts it from the waited-for path too. The card
+kept high clocks for the whole run without a loss, which also speaks against
+the loss with the relay being the card's clocks or power limit.
+
+Output sizes: on Series S the title's upscaler requires 1920x1080 (1280x720
+stops the title); Series X at 1600x900 is slower than Series S.
+
+Where the frame goes (Series S, relay off, `VICTORY_CARD_TIMES=1`): the card
+runs the title's lists for about 97 ms (compute 70, mesh 17, vertex 12) and
+ours for about 6; the submitting thread waits for the card about 127 ms a
+frame. Without sending ahead the CPU's preparing and the card's work do not
+overlap, which is what the relay was for.
+
+With the relay (before each loss) the same scenes ran 2.4-4.2 fps, the card
+doing about 70 ms of work a frame: the loss is not a long job of ours.
+
+Tried without gain: `VICTORY_VIEW_BYTES=0` (the NVIDIA fork's largest win),
+windows of title memory on the card (copied or through the BAR).
+
+## The relay's loss: found (run 93)
+
+**Fixed (runs 96-106).** What fills segment 2 is the driver's command memory:
+each command allocator's first 1 MiB (and 64 KiB) lies there, and a host list
+is an allocator (two with its prelude). A trace of a run without the relay
+(run 97) put the segment at 1.2 GB; the relay's extra lists took it over 2 GiB.
+The fixes, all in `play-amd.ps1 -Relay`:
+
+- `VICTORY_LAZY_HOSTS=1` (new, `list.rs`, `list/thin.rs`): the lists of ours
+  that thin recordings are translated into hold a host list only while they
+  record. Submitted, a list's host list is taken and not replaced by a fresh
+  one; a recording of nothing (the title makes some 630 lists open and closes
+  them) gives its host list back at once. 793 -> 176 at the title screen.
+- `VICTORY_BURY_LAG=16` (was 64): a host list that has run is let go 16
+  submissions later; with the relay's many lists a frame the 64 held ~1,000.
+- `VICTORY_LATE_WAIT_LISTS=96` (was 256) and `VICTORY_LIST_IDLE_MOST=24` (new;
+  was 512): fewer lists in the air and kept idle.
+
+
+A Windows kernel trace of the graphics stack over a relay run, read with
+`xperf -a dumper` around the loss:
+
+- The video memory manager, preparing a packet of ours (`PagingPreparation`),
+  tried 15 times to reserve room in **segment 2** (`ReserveResource`), and each
+  failed with `0xC0000001`. Segment 2 then held 2,143,166,464 bytes.
+- It then marked our device as in error itself (`VidSchMarkDeviceAsError`,
+  from the System process, not from user mode, reason 12). Every error the
+  layer saw came after that.
+
+The card's segments (`ReportSegment`): 1, the card's own 12.8 GB; **2, 2 GiB
+exactly, of the PC's memory**; 3, 32 GB of the PC's memory; 4, 34 GB. In the
+6 s around the loss the layer made some 3,200 allocations (about 3.7 GB) that
+may live only in segment 2, and 2,700 (1.3 GB) that may live in segments 1 or
+2. These are the layer's buffers in the PC's memory that the CPU reads as well
+(`Host::shared_buffer`: a custom heap, write-back, L0): on this card such
+memory is a 2 GiB segment. Without the relay the driver moves what the next
+submission does not use out of it between submissions; with flights in the
+air, what they use together must stay, and it does not fit. Not a GPU hang,
+not RAM, not the commit limit (runs 82-92). The 8 GB NVIDIA card this fork
+was tuned on has no such segment.
+
+Runs 94-95: moving the windows to the card's memory and making every
+`shared_buffer` write-combined did not stop it. Still to find, with another
+kernel trace decoded by heap type: which of the layer's memory ends up in
+segment 2 (candidates: the upload heaps of lists and sends, about 2.5 GB
+made; title memory opened in place, `crate::inplace` and port 1). Then keep
+it out, or keep what the flights in the air use of it under 2 GiB.
+
+The fix is to keep what lives there under 2 GiB while submissions are in the
+air: copies the CPU only writes into write-combined memory (segment 3, 32 GB),
+or the card's own memory, which the launcher already uses for title buffers.
+
+## What is left
+
+0. **The relay's loss, as of run 90.** Not a hang (no timeout event, nothing
+   of ours on the card), not the commit limit, not RTSS. The debug layer's
+   "Kernel memory failure" and the burst of memory as the world first loads
+   (about 3 GB a second, 7.5 GB of it the card's memory in the PC's RAM,
+   which has to stay in physical memory) left physical memory as a suspect, but
+   run 84 (relay off, stable) peaked higher than run 90 (relay on, lost):
+   9.3 GB of the card's memory and 7.7 GB of the PC's shared with it, against
+   8.0 and 6.6. Not memory. What is left needs the driver's own view: AMD's
+   crash dump, which needs `scripts\AddUserToGroup.bat` of the tool suite run
+   as administrator (and a reboot) before it can collect anything.
+   Run 92 did that: the driver saw **no GPU crash at all**. So the card is not
+   what fails. The device is removed by Windows' graphics kernel or the D3D12
+   runtime, with "Kernel memory failure" from the debug layer and
+   `DXGI_ERROR_DEVICE_RESET`: a kernel-side failure in something the relay
+   does (it is the same 35 s in, at the first frame of the world, every time).
+   Next: a kernel trace of the graphics stack (`wpr -start GPU`, admin) over a
+   relay run, which records the failing kernel call.
+
+1. **The relay.** It is what would overlap the CPU and the card and is the
+   largest gain left, but this card is lost with it. A next step needs the
+   GPU's own view of the hang: AMD's Radeon GPU Detective (a crash dump of the
+   card's state) would name the queue and the commands. Raising the TDR delay
+   (`TdrDelay` in the registry, needs a restart) would tell a long job from a
+   true hang, but changes a system setting.
+2. **Ports** (`VICTORY_PORT_GUARD`, `_JOURNAL`, `_DESCRIPTORS`): tried together
+   (run 30), no clear gain.
+
+**Copying back.** After each submission what the title's shaders wrote to
+copies in the card's memory is fetched and put into title memory. This was
+28 of the 33 ms (run 77): each piece read from title memory, merged a byte at
+a time, written through the write watch's guards (opening them under their one
+lock, which is why 8 threads did no better, run 76) and then sent up to the
+card whole before the next submission. `VICTORY_SYNC_LAND=1` merges it the way
+the relay's landing does (`land.rs`): one pass a piece on the landing threads,
+through a view of the title's pages beside the guards, and nothing sent up
+again; the card's compare stores the hashes it makes, so a piece written once
+is not flagged at every later submission. Frame 113 -> 79 ms.
+
+## Fixed on the way
+
+- `host\send.rs`: the scatter pass that stores single words into card
+  copies wrote through a root UAV with no bounds; a bad offset would land in
+  whatever allocation lies behind the copy. It now gets the copy's size and
+  skips stores outside it or off 4 bytes. (Not the cause of the loss: run 43.)
+
+## New switches
+
+- `VICTORY_SHARED_WC=1`: a test; the layer's shared buffers in
+  write-combined memory (slow CPU reads). Did not stop the relay's loss.
+- `VICTORY_HOLD_ON_LOSS=<s>`: the process waits that long when the card is
+  lost, for a crash dump tool.
+- `VICTORY_WIDE_THREADS=<n>`: the threads kept for refreshes and snapshots
+  (default a quarter of the logical processors, 2 to 6). 12 in the launcher.
+- `VICTORY_GROUP_SKIP=1`: the title's barrier groups are read (they have
+  the PC's `D3D12_BARRIER_GROUP` layout) and the wait for every earlier
+  shader write is left out for groups that follow no write. Off: only 55 of
+  692 a frame qualify, no gain (run 81). Every run logs what the groups hold.
+- `VICTORY_SYNC_LAND=1`: the waited-for path merges what shaders wrote to
+  copies in the card's memory as the relay lands it (see Speed). On in the
+  launcher.
+- `VICTORY_SLOTS_SETTLE=1`: the heap and texture passes that rewrite view
+  slots wait for the flights in the air first. Off; did not stop the loss.
+- `VICTORY_LATE_EACH=1`: every submission sent ahead is settled at once. Off;
+  for diagnosis.
+
+- `VICTORY_LATE_MET_WRITES=0`: a wait for a memory value that a flight's
+  bottom-of-pipe write meets waits for the flight to land, so the value is in
+  title memory when the work behind the wait runs. Off by default; did not
+  stop the loss (run 14).
+
+## Runs 107-110 (2026-11-28, relay with the fix, Afterburner on)
+
+| Run | Settings | Result |
+|---|---|---|
+| 107 | `play-amd.ps1 -Relay` settings, 10 min | stable, 12.1-12.5 fps, ~500 host lists alive |
+| 108 | same, 3 min, who waits for new memory to be mapped | stable, 12.4 fps; ~580 waits a second, all from `HostList::budget` (a 256-byte shared buffer per list made anew) on the list threads |
+| 109 | same + budget buffers kept for the next list (`VICTORY_KEEP_BUDGETS=1`) | stable, 11.8 fps; waits 580 -> 180 a second |
+| 110 | same build, `VICTORY_KEEP_BUDGETS=0` | stable, 12.4 fps |
+
+The waits were off the submitting thread, so keeping budgets did not pay; it is off by default.
+Frame of run 107: 80 ms, of it 35 preparing (copies 12), 33 on the GPU, 19 copying back; the
+relay's landing thread waited 55 ms a frame for the card. Relay-off with Afterburner ran ~12.3 fps
+earlier, so on this card the relay is now stable but about as fast, not faster.
+
+## Runs 111-117 (2026-11-28): where the frame goes with the relay
+
+All with the `-Relay` settings, 3-4 min, Series S. The card is ~88% busy in every run: the relay has
+made the game GPU-bound on this card, and the submitting thread waits ~33 ms a frame for it.
+
+| Run | Change | fps | Reading |
+|---|---|---|---|
+| 111 | `VICTORY_CARD_AWAKE=0` | 11.9 | no gain: the relay keeps the card fed already |
+| 112 | `VICTORY_GPU_TIMING=1` | (7) | the card per frame: title's lists 73.7 ms, preludes 5.5, compares 6.0: ours is ~12 ms |
+| 113 | `VICTORY_BARRIER_TEST=both` (unsafe, timing only) | 12.2 | no gain: the 690 full waits a frame cost nothing measurable; artifacts got worse |
+| 114 | `VICTORY_D3D12_DRED=faults` | 11.9 | no gain over `light` |
+| 115 | timing + `VICTORY_D3D12_DRED=1` | (6) | by command: dispatch 24.7 ms, indirect 27.4 (nearly all compute), mesh+draw 4.6. Heaviest compute pipelines: 919bafe017d59512 8.9 ms, 7a071f906f98311b 4.2, 34fb51b8a0312e82 3.8, 39f0e9aeb156a61c 3.2, 6a6c7b7fde59134f 2.0 |
+| 116 | `VICTORY_CARD_BUFFERS_MB=2048`, `MIN_KB=4` | 11.8 | no change: card copies stayed 843 MB, the cap was never hit |
+| 117 | `VICTORY_CARD_WINDOWS_MB=3072` | 11.6 | ~600 MB of windows moved to VRAM, no gain |
+
+What is left is the title's own compute shaders as translated: ~52 ms a frame on a card about three
+times a Series S, which runs the same work in a 33 ms frame. Getting near 30 fps needs work on the
+translated shaders' code (the five pipelines above are 22 ms), not on the layer's settings.
+
+Dark-cutscene artifacts (FSR-looking, in dark areas): gone in the timing runs, where each list runs
+alone and is waited for, back in every overlapped run. So they are a race between work in the air and
+what it reads or what is copied back, not FSR itself. Next to try, with someone watching the cutscene:
+`VICTORY_WINDOWS_OWN=1` (submissions in the air keep the window bytes they were prepared with).
+
+## Other forks tried (2026-11-28)
+
+- Run 118: this tree with the `VICTORY_*` switches of crossducking/RAZDA4A-XEN that exist here
+  (SUBMIT_FRAMES=2, PLACED_ORDER, WIDE_SPIN, JOIN_BARRIERS, UP_QUEUE, LAND_SKIP, PORT_JOURNAL/GUARD/DESCRIPTORS,
+  THIN_THREADS=4, KEEP_SHOWN=2, ...): 11.8 fps, no gain.
+- RAZDA4A-XEN `dev` (4672385) built from source (`a local checkout`, release), its native preset:
+  device lost 104 s in (razda1, the relay's segment-2 pattern: LIST_IDLE_MOST=1024, LATE_WAIT_LISTS=160);
+  with 24 / 96: stable, **7 fps** (razda2). Its ~31 fps is an RX 9060 XT (RDNA4); its FSR 4 ML upscaler has
+  no RDNA2 path here ("DeserializeComputePipelineStateX FAILED ... falling back").
+- DexNom/VIctory: ray tracing at 4K, 1.1-1.3 fps on an RX 7900 XTX by its README. Marvisak/VIctory: fixes.
+
+## Runs 119-120: the heaviest shaders
+
+The five heaviest compute programs (run 115) are the title's volumetrics and GI:
+`scattering_transmittance_system:CS_Gather_Classified_11` (919bafe017d59512, 8.9 ms),
+`CS_GatherRaymarchedLocalLightsClassified20` (7a071f906f98311b, 4.2 ms),
+`indirect_diffuse_lighting:CS_ScreenProbes_TemporalResolve_ReflectiveCaustics` (34fb51b8a0312e82, 3.8 ms),
+`CS_ScreenProbes_ActivateRays` (39f0e9aeb156a61c, 3.2 ms).
+
+- Run 119, `VICTORY_SKIP_PIPELINES` of the two scattering gathers (13 ms of card time; fog wrong): 12.6 fps
+  against 11.9. Taking 13 ms off the card gives ~5 ms of frame: the card is not the only wall.
+- New `rdna::LEGACY_NAN` (`VICTORY_RDNA_FLOAT=31`, opt-in): `v_mul_legacy_f32` where neither factor is
+  known finite becomes the product and 0 where it is NaN (2 instructions) instead of the
+  min(|a|,|b|) == 0 test (5). The gather: 7,983 -> 7,028 instructions, FAbs 637 -> 63, validates.
+  Run 120: 11.6 fps, no gain. Left off by default.
+
+The card counts as ~86% busy, but cutting its work barely moves the frame, and the user sees high clocks
+at low power: much of that "busy" is likely lists queued behind fences (the relay's waits for flights'
+bottom-of-pipe writes, ~17 a frame) rather than shaders running. Next: a GPU timeline (`wpr -start GPU`,
+GPUView) to see the gaps; needs an elevated prompt.
+
+## Run 121-122: a GPU timeline (wpr -start GPU, 25 s of play, first 11.3 s decoded)
+
+Per hardware context, time from a DMA packet's start to its completion:
+- the layer's main queue: 95.5% busy, 243 packets/s, median 7.4 ms each;
+- a second queue of ours: 59.7% (1.4 ms packets);
+- the system's paging context (page tables, residency): 6,066 tiny packets/s (45 us), 28% busy;
+- Wallpaper Engine (`wallpaper64.exe`): 41% of one context (12 ms packets, 30/s); it keeps rendering
+  beside a windowed game.
+
+Run 122 with Wallpaper Engine closed: 12.2 fps (11.9-12.4 before). Small: its packets mostly did not
+sit in the game's way. The main queue is busy nearly all the time; what it runs besides shaders is the
+next question (~6,000 paging packets a second from placing and mapping title memory).
+Decoding: `xperf -i run.etl -tle -a dumper`, lines DmaPacket/QueuePacket, scratch dma.py / ctx.py.
+
+## Runs 122-126: buffers made and let go every second (12.2 -> 21.6 fps)
+
+The GPU timeline (run 121) showed ~6,000 paging packets a second; the layer's counters showed why: ~560
+new GPU buffers a second, each a `MakeResident`, a page-table update and a wait (`host::mapped`).
+
+| Run | Change (on the -Relay settings) | fps | New buffers |
+|---|---|---|---|
+| 122 | Wallpaper Engine closed (it renders beside a windowed game) | 12.2 | shared ~260/s, card ~300/s |
+| 123 | `LIST_IDLE_MOST=96`, `KEEP_BUDGETS=1` | 13.0 | 42/s, 20/s |
+| 124 | `LIST_IDLE_MOST=192` | 13.7 | 44/s, ~0; ~595 lists alive |
+| 125 | `LIST_IDLE_MOST=512` | 13.4 | the same; 712 alive (closer to segment 2's limit) |
+| 126 | 192 + new `VICTORY_KEEP_UPLOADS=1` (`HostList::upload`'s shared buffers pooled by size class, back when the list resets) | **21.6** | ~4/s |
+
+Afterburner during run 126: GPU 99%, 141-147 W, 2.78 GHz, 21.4 fps. All of it is now the default of
+`Play.cmd` (the relay on; `-NoRelay` for the old path). `scripts\ab-sensors.ps1` reads Afterburner's
+sensors; trials log them to `<Name>.sensors.txt`.
+
+## Runs 127-132: the submitting thread, then the image (24.3 -> 25.9 fps)
+
+| Run | Change | fps |
+|---|---|---|
+| 127 | `VIEW_THREADS=14` | 21.7 (no change) |
+| 128 | `VICTORY_PORT_JOURNAL=1`: the heap-sync round asked for at the title's submit (wait 7.3 -> 2.1 ms) | 23.1 |
+| 129 | + `PORT_GUARD=1`, `PORT_DESCRIPTORS=1` | 24.3 |
+| 130 | `LATE_WAIT_LISTS=128` (544 host lists alive) | **25.9**; card 98% busy |
+| 131 | Series S `VICTORY_FFX_SCALE=0.85` | the title crashed at load (as 0.5 did): not usable |
+| 132 | `--console series-x`, `VICTORY_OUTPUT=1920x1080`, `VICTORY_RENDER_SCALE=0.85` (~1632x918 rendered) | ~21 (first run: shaders and textures not cached, stutters) |
+
+All of 128-130 are in `play-amd.ps1 -Relay` (the default of Play.cmd).
+| 133 | Series S, `VICTORY_GROUP_SKIP=1` (54 of 688 barrier groups a frame follow no write) | 25.9 (no change) |
+| 134 | **New default:** `--console series-x`, `VICTORY_OUTPUT=2560x1440` (the user's monitor; the title's own upscaler from 2/3, ~1707x960) | **20.5**, card 98% busy, 588 host lists |
+
+Ray tracing stays off: the title builds its own structures with compute shaders (`VICTORY_BVH_BUILDER=1` turns
+the builder on) and walks them with the console's intersection instructions; DXR cannot take the console's
+format as is, and with it on frames were 67-85 ms where off they were 45-58 (notquiteog/VIctory's numbers).
+Next on the card: our own work there, ~11.5 ms a frame in run 112 (compares 6.0, preludes 5.5). The compares
+go away only with shaders marking the pages they write (DexNom/VIctory cd94d3538, +1,058 lines across the
+translator and the GPU crate; this tree has none of it yet).
+
+## Runs 135-136: the title's ray tracing on (the user's choice: reflections and lighting right)
+
+- Run 135, `VICTORY_BVH_BUILDER=1` on Series X at 1440p: stable 4 min, ~11.8 fps (20.5 without). Now the default
+  of `Play.cmd` (`-NoRayTracing` turns it off). Frame 83 ms: card 93% busy, the submitting thread waits ~40 ms.
+  The PC had 1.6 GB of RAM free (the layer's private memory 29.6 GB).
+- Run 136 (timing): the heaviest programs are the ray walkers:
+  `indirect_diffuse_lighting:CS_ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar` (f22a76fcb967ee59) 7.8 ms,
+  `sr_tracing:CS_RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar` (6d7fe7745ab9c6d8) 5.6 ms,
+  `indirect_light_probes:CS_IrradianceCache_GatherVBuffer_WithFar` (b58eb3ca6ee46427) 3.1 ms,
+  `CS_Primary_GatherVBuffer_WithFar` (3592426e3e9142d8) 2.1 ms, `CS_GatherAlphaVBuffer_WithFar` 1.6 ms.
+- `image_bvh_intersect_ray` is emulated (`victory-shader/src/emit/intersect.rs`, exact to the console): each
+  node is read from title memory through the copies' directory (`Lower::memory`), one look per 64 bytes. The
+  reflection walker's DXIL: 29,280 lines, 786 raw loads, 334 heap handles. Next: keep the page a lane's walk
+  stays in (nodes of one structure lie in few 64 KiB pages) instead of a directory look per node, or have the
+  structures' memory in one host buffer (`BvhNodes::Resource`'s path) so a node is one load.
+
+## Runs 137-138: what the ray walkers' time is
+
+- Run 137, new `VICTORY_BVH_UNIFORM=1` (a measurement: the node reads take the wave's first lane's host copy, a
+  uniform handle, no per-lane loop over copies; `intersect.rs` `UNIFORM_NEXT`, keyed in the shader cache):
+  11.5 fps against 11.8. The non-uniform handles cost nothing measurable, so a wave-uniform fast path would not
+  pay. What is left is the walk itself: per node a directory read, then the node read that depends on it, and
+  the exact box and triangle math.
+- Run 138, `VICTORY_RENDER_SCALE=0.58` (about 1485x835 to 1440p): 13.2 fps against 11.8 (+12% for 24% fewer
+  pixels). Not made the default (the user wants resolution); `-More @{VICTORY_RENDER_SCALE='0.58'}` gives it.
+- Next for the walkers: keep the last directory entry a lane looked up across the walk's loop (most nodes of a
+  structure lie in a few 64 KiB pages), which takes the dependent directory read off most node reads. Needs
+  state carried through the translated loop: a change to `Lower`'s loop lowering, not to `intersect.rs` alone.
+
+## Runs 139-141: texture loading, and the ray walkers keeping their last page
+
+- Run 139, `VICTORY_TEXTURE_LOOK_MS=250` (now in `play-amd.ps1`): a texture first viewed in part shown whole in
+  4.7 s on average (half under 0.5 s) against 10.1 s (half under 2 s) in run 135. Textures whose memory the
+  title had not streamed in yet still wait ~20-30 s: the title's own streaming (DirectStorage, 20 workers,
+  zlib and BCPack on the CPU); the upload queue had only ~285 slots due.
+- New `VICTORY_BVH_PAGE=1` (`emit::bvh_page`, off by default; keyed in the shader cache): each
+  `image_bvh*_intersect_ray` also reads and writes three hidden VGPRs above the program's (`ir::effects`):
+  the last page + 1, its copy's number and start, carried through the walk's loop by the SSA renaming. A node in
+  the same 64 KiB page skips the directory read (`intersect.rs` `bvh_memory_kept`; `Lower::memory` split into
+  `memory_page`, `memory_entry`, `memory_view`). All six walkers validate; the picture looked right (run 140).
+- Run 141 (timing), per frame against run 136: TraceRays 7.84 -> 4.88 ms, RaytraceVBuffer 5.59 -> 6.29,
+  IrradianceCache_GatherVBuffer 3.13 -> 3.83, Primary_GatherVBuffer 2.12 -> 2.81, GatherAlphaVBuffer 1.58 -> 2.21;
+  the five 20.3 -> 20.0 ms. The screen-probe walk stays in its pages; the others hop, and pay the branch. A
+  per-program choice (on for f22a76fcb967ee59 alone) would keep the 3 ms.
+
+## Runs 142-143: the kept page in one walker only, and how far one timing run can be trusted
+
+- `VICTORY_BVH_PAGE=<hash>,...` now names programs (`emit::for_program`, set by `shader_cache.rs` with the
+  pipeline diagnostics' hash). Run 142 (`=f22a76fcb967ee59`, every shader translated anew for the new cache key):
+  TraceRays 8.39, RaytraceVBuffer 8.26, the gathers 4.65 / 2.22 / 1.10 ms. Run 143, the same with the cache warm:
+  9.56 / 7.17 / 4.47 / 3.61 / 2.44 ms.
+- The walkers the switch does not touch moved 30-70% between runs 136, 141, 142 and 143: one 3-minute timing
+  run times whatever the cutscene shows at that moment. Run 141's 7.84 -> 4.88 ms is inside that spread, so the
+  kept page is not shown to help; it stays off. A walker change needs timing over the same frames (a replay)
+  or several runs each way before it counts.
+- TraceRays over the other four walkers in the same run: 0.63 (136, off), 0.32 (141, on for all), 0.52 and
+  0.54 (142-143, on for it alone). The switch reaches the program (the same blake3 of the same bytes on both
+  sides; the pipeline library is named by the translated code), so this ratio moves with the scene too.
+- A recorded frame would settle it (`docs/replay.md`), but recording failed twice (runs 144-145, relay on and
+  off): the capture stood still >30 s copying the card's memory out (~77 MB/s, 3.7 GB written) and the title's
+  own hang check wrote to address 0 and ended it. Recording a ray-traced Series X frame needs a faster
+  snapshot first.
+- Ray-traced frame on the card (run 136): 85.8 ms; the title's commands 62.0 (the five walkers ~20), the rest
+  of its lists 13.2, preludes 7.2, compares 3.4.
+
+
+## Runs 146-147: one directory read per 128-byte box node, and measuring by the run's average
+
+Timing runs are now read as the average of all of a run's reports (25-27 of them), not the last one: the
+last one alone moved 30-70%. By that average, the kept page (`VICTORY_BVH_PAGE`) made TraceRays slower,
+7.85 ms (run 136) against 13.4 / 11.2 / 16.0 (runs 141-143): it stays off.
+
+New `VICTORY_BVH_HALF=1` (`emit::bvh_half`, off; keyed in the shader cache): a 32-bit box node's second 64
+bytes take their copy from the first half's directory entry; only a node starting in a page's last 64 bytes
+reads the directory again (`intersect.rs` `bvh_second_half`). The six walkers validate; their DXIL changes.
+
+| ms a frame, run average | 147 (off, same build) | 146 (`BVH_HALF=1`) | 136 (off, earlier build) |
+|---|---|---|---|
+| TraceRays f22a76fcb967ee59 | 9.42 | 9.94 | 7.85 |
+| RaytraceVBuffer 6d7fe7745ab9c6d8 | 5.79 | 6.04 | 6.78 |
+| IrradianceCache_GatherVBuffer b58eb3ca6ee46427 | 4.25 | 4.04 | 3.82 |
+| all commands | 60.0 | 61.7 | 60.3 |
+
+No gain: the walkers' time is not in their memory lookups (neither kept pages nor one look less moved them
+beyond the runs' own spread, ~10-20% on the average). What is left is the walk itself as the title wrote it,
+in emulated node tests; the next step there needs a profiler that sees the card's registers and occupancy
+(Radeon GPU Profiler) rather than more guesses.
+
+## Runs 148-149: the default's numbers, what the card's compiler makes of a walker, and memory
+
+- Run 148, `Play.cmd`'s settings (Series X 2560x1440, ray tracing): stable 4 min, 10.6 fps on average over
+  the run (2.4-16.9; 12.5-13.9 once the cutscene settles), GPU 95%, 142 W (72-170), 2.76 GHz, CPU 53%,
+  VRAM 11.4 GB (to 11.6 of 12). The layer's log: the card's budget 11.05 GB with 10.7-11.0 in use, 9.5-10.2 GB
+  of the PC's memory shared with the card in use, the 1 GiB of card copies full (96 small buffers, 6 MB,
+  turned down: not the walkers' structures, which lie in arenas on the card).
+- `trial-amd.ps1` now logs 15 of Afterburner's sensors every 2 s (framerate, frame time, GPU usage, power,
+  clocks, both temperatures, fan, VRAM, CPU usage, clock, power, temperature, RAM) and prints average and range.
+- Radeon GPU Analyzer (`rga -s dx12 -c gfx1031 --cs-blob <dxil> --rs-bin <rootsig>`; the root signature
+  `CBV(b0), SRV(t254, space=1), UAV(u253, space=1)` with the heap-indexing flags, compiled by the SDK's
+  dxc as `rootsig_1_1`: RGA's own parser rejects `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED`) on TraceRays
+  f22a76fcb967ee59: 112 VGPRs, no spills, 331 buffer loads, **125 loops, every one a waterfall** over a
+  per-lane descriptor (`v_readfirstlane`, `s_load` of the descriptor, wait, the load). 25 of them are the
+  node reads; 100 are the program's other reads of title memory by address.
+- Run 149, `VICTORY_BVH_UNIFORM=1` timed (the node reads' waterfalls gone, lanes in other copies read wrong
+  nodes): all five walkers 1.3-4x slower, all commands 81 ms against 60 (run 147). Wrong nodes make longer
+  walks, so it bounds nothing. RAM in use 29.5 GB of 32 (to 31.2) in that run.
+
+## Runs 150-157: a uniform node read, what ray tracing costs in play, and 160 lists in the air
+
+- Run 150, new `VICTORY_BVH_FAST=1` (off; keyed in the shader cache): a node read takes the wave's first lane's
+  handle where every lane of the host wave has that copy (`waveAllTrue`), each lane's own otherwise. Validates;
+  TraceRays 9.42 -> 8.53, the others up as much, all 60.0 -> 61.0 ms: no gain.
+- **Runs 151-153 were not "ray tracing off"**: `play-amd.ps1` sets `VICTORY_BVH_BUILDER=1` unless
+  `-NoRayTracing`, so leaving it out of a trial's settings leaves it on (341 builder dispatches a frame).
+  `VICTORY_BVH_BUILDER=0` turns it off (run 154: 0). They are three more ray-traced baselines: 12.4, 12.1, and
+  `VICTORY_ASK_EARLY=2` (run 155) 12.9 fps, against 12.9 in run 148 (the layer's line, last 20 reports).
+- `scripts\timing-diff.ps1 <runA> <runB>`: two timing runs pipeline by pipeline, averaged over all reports.
+- In play, ray tracing doubles the submitting thread's own work: asking the write watch 5.7 -> 11.6 ms,
+  refreshes 7.7 -> 15.0, card copies 3.7 -> 6.1; the card stood idle behind it 1.0 -> 10.5 ms a frame (98% ->
+  85% busy), after waits for "128 lists in the air" (20 ms).
+- Run 156, `VICTORY_LATE_WAIT_LISTS=160`: the card idle behind us 3.3 ms, 94% busy, **13.6 fps** (11.9-14.5),
+  550 host lists alive. Now in `play-amd.ps1`.
+
+| Run | Profile | fps (settled) | GPU W | CPU W |
+|---|---|---|---|---|
+| 156 | Series X 2560x1440, ray tracing, 160 lists | 13.6 (11.9-14.5) | 151 | 100 |
+| 154 | Series X 2560x1440, no ray tracing | 20.4 (19.8-21.1) | 162 | 109 |
+| 157 | Series S, no ray tracing, run 130's settings | 25.2 (24.8-25.7) | 156 | 119 |
+
+## Runs 158-159 and a register survey: the card is now the limit
+
+- Run 158, 192 lists in the air: 13.1 fps (12.7-13.5), 588 host lists: no better than 160.
+- Run 159, 160 lists with `VICTORY_WIDE_THREADS=16`, `LAND_THREADS=12`, `VIEW_THREADS=12`: 12.9 fps; the card 97%
+  busy (2.0 ms a frame idle behind us). What is left is the card's own work.
+- `scripts\rga-survey.ps1 -Dir <VICTORY_EMIT_DUMP folder>`: each translated compute program through Radeon GPU
+  Analyzer for gfx1031 (a root signature made from its bindings), VGPRs, scratch, loops, loads. The census of
+  `victory translate` (`VICTORY_SHADER_CENSUS=<file>`) now prints the console program's VGPRs and wave form.
+
+| Program | ms a frame | console VGPRs | host VGPRs | scratch | host branches divergent / uniform |
+|---|---|---|---|---|---|
+| CS_ScreenProbes_ActivateRays 39f0e9aeb156a61c | ~2.5 | 49 | 256 | 5,536 B (19,766 scratch instructions) | 6,067 / 315 |
+| CS_Gather_Classified_11 919bafe017d59512 | ~2.5 | 144 | 256 | 3,136 B | 110 / 17 |
+| CS_GatherRaymarchedLocalLightsClassified20 7a071f906f98311b | ~1.5 | 112 | 256 | 3,504 B | 212 / 18 |
+| CS_GenerateShadowMasks_Checkerboard 5cf00dc39042edaf | ~0.7 | 87 | 256 | 0 | 179 / 16 |
+| ScreenProbes_TraceRays f22a76fcb967ee59 | ~8 | 71 | 112 | 0 | |
+
+  At 256 VGPRs a SIMD holds 4 waves: little to hide memory latency with (the card 97% busy at 150 W of 280).
+  ActivateRays is 66,501 console instructions, 40,419 of them scalar, 11,898 branches.
+- New `VICTORY_SMEM_UNIFORM=1` (off): scalar loads from memory by address through `WaveReadLaneFirst` and the first
+  lane's view. No change in these programs (their scalar loads are not by address).
+- New `VICTORY_WIDE_ALL=1` or `=<hash>,...` (off; `emit::structure_for`): every lane-mask branch wave-wide
+  (`structure_wide`) where the console's waves are the host's. Worse: scratch 3.5 -> 21 KB (7a071f90), 0 -> 25 KB
+  (5cf00dc3), RaytraceVBuffer 9.5 KB; ActivateRays unchanged. The guards on every vector instruction cost more
+  than the per-lane phis.
+- Next on the card: why the per-lane form of these programs needs 2-5x the console's VGPRs (values the console
+  keeps in SGPRs and the host's compiler cannot prove uniform); a change to how the lowering represents them, not
+  a switch.
+
+### Where the VGPRs of the heaviest programs go (no run; translations of the title's programs only)
+
+Ruled out as the cause of 256 VGPRs where the console has 49-144 (the census of `victory translate` now also counts
+the console's packed and 16-bit instructions, SDWA, indexed registers and lane reads/writes):
+
+- 16-bit or packed math: 0 `v_pk_*`, at most 23 16-bit instructions in any of them.
+- Registers picked by an index (`v_movrel*`, `s_set_gpr_idx_*`): none.
+- The emitter's own passes: `VICTORY_SHADER_OPT=59` (no `REUSE`) and `=43` (no `REUSE`, no `LOADS`) give the same
+  VGPRs and scratch to the byte: the driver's compiler does its own.
+- Wave-wide branches (`VICTORY_WIDE_ALL`) and uniform scalar loads (`VICTORY_SMEM_UNIFORM`): worse / no change.
+
+`scripts\dxil-spans.py <dumpbin .ll>`: in CS_Gather_Classified_11 (919bafe017d59512, 144 VGPRs on the console) at
+most 228 values are alive at one line: 85 phis (registers carried around loops), 54 bitcasts (the same bits as
+float and int), 22 extracts, the rest arithmetic, handles and constants. Close to what the console's own program
+holds plus the per-lane form's overhead; the step to 256 and scratch is the driver compiler's scheduling and
+allocation of it. ScreenProbes_ActivateRays (39f0e9aeb156a61c) is a 66,501-instruction program with 1,989 lane
+reads and writes; RGA's live-register analysis has 160-255 VGPRs alive through nearly all of it and SGPRs spilled
+into VGPR lanes (`v_writelane`) as well.
+
+No change of the lowering found here gives the driver less to hold; left at that.
+
+## Runs 160-167: memory over the BAR, render scale, and the title's barriers (ray tracing, 160 lists)
+
+ReBAR is on on this PC. Baseline: run 156, 13.6 fps (the layer's line, last 20 reports).
+
+| Run | Change | fps | Reading |
+|---|---|---|---|
+| 160 | `VICTORY_WINDOWS_BAR_MB=1024` (windows in card memory the CPU writes over the BAR) | 12.9 | no gain; VRAM 11.7 GB |
+| 161 | `VICTORY_SEND_BAR=1` (submissions' sends in card memory) | 10.0 | worse |
+| 162 | `VICTORY_RENDER_SCALE=0.58` (from 2/3) | 13.9 | +2% for a softer picture: not taken |
+| 163 | `VICTORY_BARRIER_TEST=both` (unsafe: no waits) | **19.3** | the waits are the card's biggest cost |
+| 164 | `VICTORY_BARRIER_TEST=indirect` (our clamps' waits out) | 12.0 | nothing |
+| 165 | `VICTORY_BARRIER_TEST=groups` (the title's groups' waits out) | **19.5** | all of it is the title's 704 group waits a frame |
+| 166 | new `VICTORY_GROUP_NARROW=1` | 13.0 | 163 groups a frame left out (ordered by host transitions), picture right (screenshots); no gain |
+| 167 | + new `VICTORY_GROUP_ENHANCED=1` | 10.3 | worse: one enhanced global barrier with the groups' scopes costs the AMD driver more than a UAV barrier |
+
+- `VICTORY_GROUP_NARROW` (`list.rs` `groups_need_wait`): a group's UAV barrier is kept after a global or buffer
+  barrier that follows a write other than a render target's or depth's, and after a texture barrier between unordered
+  accesses; texture barriers after render target, depth, copy or resolve writes, or from stores to reads, are ordered by
+  the transition the texture's next use records (`ensure_state`; no texture is simultaneous-access). Off: no gain.
+- `VICTORY_GROUP_ENHANCED` (`group_scopes`, `record_scoped`): the groups' sync and access or'ed into one
+  `D3D12_GLOBAL_BARRIER` (compute and copy added; an unknown sync bit waits for all). Off: worse.
+- The ~480 waits a frame left after those follow real shader stores to buffers that the next dispatches read. Without
+  them dependent dispatches overlap: that, not a cheaper wait, was runs 163/165's 19.5 fps. What would shorten them is
+  shorter dispatches (the register use above) or another queue for independent work.
+
+## Runs 168-169: ten minutes of the default, and how the title splits its queues
+
+- Run 168, `Play.cmd`'s settings for 10 minutes: stable, 12.5 fps over the last minutes, host lists alive at most 663
+  (613 at the end): 160 lists in the air stays clear of the segment-2 loss (~1,000).
+- Run 169: the title submits per frame 10 times to its direct queue (197 lists) and 7 times to its compute queue
+  (7 lists), nothing to copy queues. Its compute queue is ~5-8 ms of a frame: a host compute queue for it
+  (`docs\async-compute-plan.md`) is not worth its risks.
+- Run 170, `VICTORY_CARD_AWAKE=0` with the card ~97% busy: 12.8 fps, the core clock 2.38 GHz on average against 2.75:
+  the keep-awake queue still holds the clocks up; it stays on.
+
+## Runs 171-172: Series S with ray tracing (FidelityFX to 1080p), and a menu
+
+- Run 171, Series S, ray tracing on, FidelityFX from 2/3 (1280x720) to 1920x1080, `play-amd.ps1 -Relay` settings with
+  160 lists: stable 4 min, **17.7 fps** (16.9-18.5), GPU 99% at 154 W, CPU 108 W, VRAM 11.1 GB. Series X at 2560x1440
+  with ray tracing: ~13; Series S without: ~25.
+- Run 172, + `VICTORY_FFX_SCALE=0.58`: the title ended 25 s past Enter, at its title screen, as 0.85 did (run 131): the
+  title takes no FidelityFX scale but its own.
+- `Launcher.cmd` (`scripts\menu-amd.ps1`): a numbered menu in the console: four presets (Series X 1440p ray tracing,
+  Series S 1080p ray tracing, Series X 1440p, Series S 1080p) and the options one by one (console, ray tracing,
+  output, Series X render scale, relay, rebuild); `S` shows the settings `play-amd.ps1` would use. The last choices
+  are kept in `%LOCALAPPDATA%\victory-belobug\launcher.json`.
+
+## 2026-11-29 overnight: load-in freezes, Prepare, and the relay's one-frame artifacts
+
+**Load-in freezes.** A draw whose host pipeline is not made yet waits up to 500 ms a frame
+(`VICTORY_PIPELINE_WAIT_MS`), then is dropped. In a 24-minute Series S session (no ray tracing, relay),
+the recording threads waited for pipelines **177 s** in all, in bursts of 100-400 ms a frame where new
+places came into view. About 700 shaders were translated during play.
+
+- `Launcher.cmd` gained **P (Prepare shaders + pipelines)**. It runs `play-amd.ps1 -Prepare` (through
+  `start-amd.ps1 -Prepare`), which does `victory shaders <game dir>` and then `victory warm --used`
+  under the picked preset's own settings (some of them change the translation).
+  - First pass: 106 s.
+  - 3,758 pipelines made, none bad. Median 1.9 ms each, slowest 688 ms.
+- After it (run st1, 5.3 min from the same save): **5 s** of pipeline waits in all, against ~36 s per
+  5 min before. One 2.4 fps hitch remained, where 17 shaders never seen before were translated.
+- The "dropped N without a host pipeline" in no-RT runs (up to ~2,700 a frame) is the ray-tracing
+  structure builder's stages, dropped on purpose with ray tracing off. It is not trees. With the new
+  reasons counted in `pipeline::note_drop` / `draw::prepare_found`, it was 6,800 a frame in one run, all of
+  them "a stage of the ray-tracing structure builder, which is off".
+- `Launcher.cmd` no longer stops the title at its first log line. Under the menu's
+  `$ErrorActionPreference = 'Stop'`, Windows PowerShell 5.1 made victory.exe's first stderr line a
+  terminating error. `play-amd.ps1` now sets 'Continue' before it starts the title.
+
+**The relay's one-frame artifacts (Series X, ray tracing).**
+- What they were:
+  - characters' meshes bursting into slabs for one frame;
+  - the camera smeared for a frame or two;
+  - the light jumping brighter or darker for a frame.
+- How they were counted: OBS recorded every run of the boat cutscene (4 min). A script counted A-B-A
+  frames, where a part of the picture changes for one game frame and goes back ("BIG": score > 5000, not
+  the whole screen).
+
+| run | settings (relay on unless said) | BIG | fps |
+|---|---|---|---|
+| rtx2 | 160 lists in the air (the default then) | 34 | 12.2 |
+| rtx3 | relay off | 0 | 7.0 |
+| rtx4 | `VICTORY_KEEP_UPLOADS=0` | 33 | ~11.5 |
+| rtx6 | the three `VICTORY_PORT_*=0` | 51 | ~11.5 |
+| rtx7 | `VICTORY_FETCH_CHECK=1` | 40 | 13.1 |
+| rtx8 | `VICTORY_RELAY_COPY=0` | 49 | 9.0 |
+| rtx14 | `VICTORY_PORT_CONSTANTS=0` | 128 | 10.4 |
+| rtx13 | `VICTORY_LATE_WAIT_LISTS=96` | 115 | 10.3 |
+| rtx9 | `VICTORY_LATE_WAIT_LISTS=8` | 0 | 7.6 |
+| rtx12, rtx15 | `VICTORY_LATE_WAIT_LISTS=48` | **0, 0** | 9.9, 9.2 |
+| rtx10 | `VICTORY_BURY_LAG=64` | crashed at 42 s | - |
+
+- With 48 lists, the longest frame was 552 ms against up to 1,416.
+- Without ray tracing (Series S), 160 had 1 BIG in 4 minutes, as 48 did, at **23.3 fps against 17.5**.
+- `play-amd.ps1` (both trees) now sets **48 lists with the relay and ray tracing, and keeps 160
+  without**.
+- The cause underneath is not found. Some per-frame data is read stale when the card lags far behind
+  the title. Every single option of the relay's set was tried off, and none of them is it.
+
+**Series S with ray tracing** (fork, launcher preset 2: the title's own Series S profile, FidelityFX from
+~1280x720 to 1080p): stable, 18.3 fps on average (run rts1), with 0 ms of pipeline waits after the fork's
+Prepare.
+- Then **64** with ray tracing (runs rtx16-17): 0 BIG twice, at 11.3 and 9.9 fps (against 48's 9.2-9.9). The
+  longest frame was 6.7 s in one run and 966 ms in the other. `play-amd.ps1` now sets 64 with the relay and ray
+  tracing.- Series S with ray tracing: 160 had 1 BIG (rts2, 16-18 fps), and 64 had 1 too (rts3, 12.2 fps). So the cap is
+  for **Series X with ray tracing only**: `play-amd.ps1` sets 64 when the relay, ray tracing and series-x are all
+  on, and keeps 160 otherwise.
