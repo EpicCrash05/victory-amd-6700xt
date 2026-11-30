@@ -1268,3 +1268,23 @@ Series S, no ray tracing, relay, back to back, recorded (rendered = game frames;
 | sq3 | PC FSR 4 quality + frame generation, learned places off | 22.8 | 45.0 | 16 | 2 (start-up; a one-frame lighting change at 3:23) |
 
 The learned places (`VICTORY_CARD_STEPS_LEARN`), which play-amd.ps1 turned on with frame generation for Series X's thrown-off meshes, cost about a fifth here as before (fk9/fk10) and no recording showed a thrown-off mesh without them: on with frame generation for Series X only now. Render size barely moves the rendered rate (quality 18.2, performance 19.5). Launcher.cmd preset 6 and the F1 menu offer FSR on Series S (to 1080p).
+
+### Check of 2026-11-30 11:31 EST: read-to-read buffer barriers (El1xr gpuwaste #512), ported and left off
+
+- Fork pass: El1xr (Kyle Pelham) `VICTORY_BUFFER_BARRIER_SKIP` (98cedde31): a title barrier call whose barriers on buffers only move them from reads to reads gets no full UAV wait. Ported (GPL-3.0, credited) behind `VICTORY_BUFFER_BARRIER_SKIP=1` (off): `list.rs` `read_to_read`, kept when a copy, clear or resolve was recorded in the host list since its last full wait and for the first such call in each host list (`draw.rs` `read_barrier_skip`); a line counts the calls. Czer0xx's narrow barriers (101Leafy d9efde727) are the narrowing tried here before (no narrower scope than a UAV barrier: group census).
+- Series S without ray tracing, 4 minutes (bb0, recorded, stable, ~21-23 fps): **no** barrier call of the title's on buffers was read to read (the count line never printed), so the switch has nothing to leave out on this preset; no A/B run. The same log: ~240 full waits a frame follow nothing that writes (`VICTORY_QUIET_WAITS`), already shown not to pay (fk7).
+- Research (cheaper texture let-go scan): per-frame residency deltas or an intrusive LRU in place of a scan of every texture (Microsoft's residency starter library, a SIGGRAPH 2025 streaming talk). El1xr's `SWEEP_ASYNC=1` (14ccfd3db; frames over 100 ms 15 -> 1 in their runs) moves the sweep off the frame: a lead for this tree's load hitches.
+
+### 2026-11-30 13:08 EST: the slowdown over a long session was a leak in the placed view table (fixed)
+
+The user's 45-minute session (Series S, ray tracing, FSR 4 quality + frame generation, launcher; recorded): 18-20 fps at the start, 6-8 from minute 27 on, in the city and indoors alike; the submitting thread's preparing 32 -> 110-140 ms a frame; the process's private memory 26.7 -> 41.2 GB, the PC's free memory 20 GB -> 244 MB (17.7 GB of the 41 in memory: the rest paged out). What grew: "distinct views kept" 7,826 entries (3 MB) -> 14,665,329 (6,189 MB), our own small blocks 0.8 -> 8 GB. The shapes of views of placed memory (descriptions without their address, meant to be as many as the title's kinds of textures) reached their cap of 2^22 at minute 13; after it every new placed view was a table entry, and such entries name no resource object, so nothing freed them (550,000 a minute).
+
+`VICTORY_SHAPE_CENSUS=1` (new, diagnostics: distinct values a word of new shapes) found why (sh1, 755,253 shapes in four minutes): the resource description's words 1 and 13 and the view description's word 3 are padding (`D3D12_RESOURCE_DESC`'s gap before the 64-bit `Alignment` and its tail; the gap before the view's union), and word 9 and the like the union words a view's kind does not use: the title leaves its stack in them. `clean_placed` (`descriptor.rs`) zeroes them, by view kind, before the view is kept (`VICTORY_PLACED_CLEAN`, now on by default; `=0` as before).
+
+| Run (Series S RT, FSR 4 quality + frame generation, 4 min, recorded) | Shapes made | View table | Rendered fps | Big artifacts |
+|---|---|---|---|---|
+| sh1 (as before) | 755,253 | 244 MB | 14.8 | 2 |
+| sh2 (`VICTORY_PLACED_CLEAN=1`) | 23,335 | 10 MB | 14.4 | 0 |
+| sh4 (on by default) | 20,027 | - | 14.5 | 0 |
+
+At ~6,000 shapes a minute (buffer views' offsets and sizes, real fields) the cap is hours away. Also seen in that session: textures picked by index waiting (8,000-20,700) while the card sat at its budget from minute 23 (they are made only under 90% of it): the pop-in in the trees; and the player's car lights lit nothing at night (street lamps and other lights did).

@@ -77,8 +77,16 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-30 (last updated 11:19 US Eastern)
+### 2026-11-30 (last updated 13:08 US Eastern)
 
+- **Long sessions no longer slow down and eat memory.** Over a 45-minute
+  session the frame rate fell from 18-20 to 6-8 fps and the game's memory grew
+  from 26.7 to 41.2 GB until the PC had 244 MB free. The cause was a table of
+  texture views that filled up after 13 minutes and then grew without limit
+  (14.7 million entries, 6.2 GB): the game leaves leftover bytes in unused
+  parts of its view descriptions, so every view looked new. Those bytes are now
+  cleared first: 20,000 view shapes in four minutes instead of 755,000, the
+  table 10 MB instead of 244 MB, same picture and frame rate in short runs.
 - **FSR 4 and frame generation on Series S.** The Series S profile already
   renders through FSR (the console's, 1280x720 to 1080p); AMD's PC FSR 4 now
   serves it when an FSR mode is picked, with frame generation after it.

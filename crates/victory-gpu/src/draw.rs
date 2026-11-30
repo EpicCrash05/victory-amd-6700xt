@@ -386,6 +386,20 @@ fn quiet_waits() -> bool {
 /// with the switch off too, as the waits it would leave out).
 pub(crate) static QUIET_LEFT: AtomicU64 = AtomicU64::new(0);
 
+/// `VICTORY_BUFFER_BARRIER_SKIP=1` (off; after El1xr's gpuwaste #512 by Kyle Pelham, GPL-3.0): a title
+/// barrier call whose barriers on buffers all move them from reads to reads gets no full wait for
+/// it (`crate::list::barrier` stands one in for any barrier on a buffer, which a host barrier cannot
+/// name). Kept when a copy, clear or resolve was recorded in the host list since its last full wait
+/// (that wait may have stood in for those too), and for the first such call in each host list.
+pub(crate) fn buffer_barrier_skip() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_BARRIER_SKIP").is_some_and(|v| v == "1"))
+}
+
+/// Title barrier calls on buffers that only moved them from reads to reads, and of them the
+/// full waits left out ([`buffer_barrier_skip`]), since the last frame line.
+pub(crate) static READ_BARRIERS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
 /// Whether the stage whose tables are walked now sets write marks for all
 /// its buffer stores (`crate::shadow::Shadow::gpu_writes`).
 pub(crate) fn marked_now() -> bool {
@@ -460,6 +474,9 @@ pub(crate) struct State {
     /// Nothing that writes through shaders, copies or clears was recorded
     /// in this host list since its last full wait ([`quiet_waits`]).
     quiet: bool,
+    /// A copy, clear or resolve was recorded in this host list since its
+    /// last full wait ([`buffer_barrier_skip`]).
+    copied_since_wait: bool,
     /// The user data bound last, of the last stage that has some (for the
     /// report of a removed device, `crate::host::indirects`).
     #[cfg(feature = "diagnostics")]
@@ -4552,6 +4569,22 @@ impl State {
     /// A copy, clear or resolve was recorded ([`quiet_waits`]).
     pub(crate) fn wrote(&mut self) {
         self.quiet = false;
+        self.copied_since_wait = true;
+    }
+
+    /// Whether a title barrier call whose buffers only move from reads to reads may go without
+    /// a full wait ([`buffer_barrier_skip`]).
+    pub(crate) fn read_barrier_skip(&mut self, list: &HostList) -> bool {
+        const SKIP_USE: usize = usize::MAX - 0x7b;
+        if list.first_use(SKIP_USE) {
+            self.copied_since_wait = true;
+        }
+        !self.copied_since_wait
+    }
+
+    /// A full wait was recorded in the host list.
+    pub(crate) fn waited(&mut self) {
+        self.copied_since_wait = false;
     }
 
     /// Whether a full wait recorded now in `list` has anything to wait for,
@@ -4572,6 +4605,7 @@ impl State {
     /// A buffer was copied to: what was clamped of it ahead is clamped anew.
     pub(crate) fn copied(&mut self) {
         self.quiet = false;
+        self.copied_since_wait = true;
         self.window = None;
         self.batch = None;
     }

@@ -877,6 +877,18 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
     }
 }
 
+/// Whether a title barrier only moves its resource from read states to read states: a
+/// transition, not a split begin, both states reads only (vertex and constant buffer, index
+/// buffer, depth read, non-pixel and pixel shader resource, indirect argument, copy source,
+/// resolve source, shading rate source).
+#[cfg(windows)]
+fn read_to_read(b: &Barrier) -> bool {
+    const READS: u32 = 0x1 | 0x2 | 0x20 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | 0x0100_0000;
+    const BEGIN_ONLY: u32 = 1;
+    let reads_only = |state: u32| state != 0 && state & !READS == 0;
+    b.kind == 0 && b.flags & BEGIN_ONLY == 0 && reads_only((b.second >> 32) as u32) && reads_only(b.last as u32)
+}
+
 /// An unordered access barrier on every resource: earlier shader writes
 /// finish before later work reads or writes.
 const UAV_BARRIER: Barrier = Barrier {
@@ -913,13 +925,28 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             .collect();
         // Buffers have host copies, not resources the barrier can name:
         // a barrier on one waits for every shader write before it.
-        if barriers.iter().any(|b| {
-            b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
-        }) && wait_needed(this)
-        {
-            host.push(UAV_BARRIER);
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
+        let on_buffer =
+            |b: &Barrier| b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some();
+        if barriers.iter().any(on_buffer) {
+            // Unless all of them only move from reads to reads (`crate::draw::buffer_barrier_skip`).
+            let reads = barriers.iter().filter(|b| on_buffer(b)).all(read_to_read);
+            let mut skip = false;
+            if reads {
+                use std::sync::atomic::Ordering::Relaxed;
+                crate::draw::READ_BARRIERS[0].fetch_add(1, Relaxed);
+                if crate::draw::buffer_barrier_skip() {
+                    with_state(this, |list, state| skip = state.read_barrier_skip(list));
+                    if skip {
+                        crate::draw::READ_BARRIERS[1].fetch_add(1, Relaxed);
+                    }
+                }
+            }
+            if !skip && wait_needed(this) {
+                host.push(UAV_BARRIER);
+                with_state(this, |_, state| state.waited());
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
+            }
         }
         if !host.is_empty() {
             use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;

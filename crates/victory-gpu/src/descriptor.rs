@@ -748,6 +748,14 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomi
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::port_descriptors::line(frames);
+    let [reads, skipped] = [0, 1].map(|i| crate::draw::READ_BARRIERS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    if reads > 0 {
+        tracing::info!(
+            "title barrier calls on buffers from reads to reads, per frame: {:.0}, of them {:.0} without a full wait (VICTORY_BUFFER_BARRIER_SKIP=1)",
+            reads as f64 / frames,
+            skipped as f64 / frames
+        );
+    }
     let quiet = crate::draw::QUIET_LEFT.swap(0, std::sync::atomic::Ordering::Relaxed);
     if quiet > 0 {
         tracing::info!(
@@ -1203,6 +1211,66 @@ fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, 
     )
 }
 
+/// `VICTORY_SHAPE_CENSUS=1` (diagnostics): for each word of a new placed view's shape (14 of the
+/// resource's description, 14 of the view's without its address), how many distinct values new shapes
+/// brought (at most 65,536 counted a word), and the shapes made; logged with the memory lines. The
+/// shapes are meant to be as many as the title's kinds of textures, and reached their 2^22 cap in a
+/// 45-minute session: the words with many values are what makes each view a shape of its own.
+static SHAPE_WORDS: std::sync::Mutex<Option<Vec<std::collections::HashSet<u32>>>> = std::sync::Mutex::new(None);
+
+fn shape_census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SHAPE_CENSUS").is_some_and(|v| v == "1"))
+}
+
+fn shape_census(shape: &Shape) {
+    if !shape_census_on() {
+        return;
+    }
+    let mut words = SHAPE_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let words = words.get_or_insert_with(|| vec![std::collections::HashSet::new(); 29]);
+    words[0].insert(u32::from(shape.0));
+    for (i, &w) in shape.1.iter().chain(shape.2.iter()).enumerate() {
+        if words[i + 1].len() < 65_536 {
+            words[i + 1].insert(w);
+        }
+    }
+}
+
+/// The census line of [`shape_census`].
+pub(crate) fn shape_census_line() {
+    if !shape_census_on() {
+        return;
+    }
+    let shapes = views_read().shapes.len();
+    let words = SHAPE_WORDS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(words) = words.as_ref() else { return };
+    let resource: Vec<String> = (0..14).map(|i| format!("r{i}:{}", words[i + 1].len())).collect();
+    let view: Vec<String> = (0..14).map(|i| format!("v{}:{}", if i < 10 { i } else { i + 2 }, words[i + 15].len())).collect();
+    let sample = |i: usize| -> String {
+        let mut v: Vec<u32> = words[i].iter().copied().take(6).collect();
+        v.sort_unstable();
+        format!("{v:x?}")
+    };
+    let busiest: Vec<String> = {
+        let mut by: Vec<(usize, usize)> = (1..29).map(|i| (words[i].len(), i)).collect();
+        by.sort_unstable_by(|a, b| b.cmp(a));
+        by.iter()
+            .take(4)
+            .map(|&(n, i)| {
+                let name = if i <= 14 { format!("r{}", i - 1) } else { format!("v{}", if i - 15 < 10 { i - 15 } else { i - 13 }) };
+                format!("{name} {n} values, e.g. {}", sample(i))
+            })
+            .collect()
+    };
+    tracing::info!(
+        "placed view shapes (VICTORY_SHAPE_CENSUS): {shapes} made; distinct values a word: {}; {}; the most: {}",
+        resource.join(" "),
+        view.join(" "),
+        busiest.join("; ")
+    );
+}
+
 /// The record words that name the view of placed memory at `address` with
 /// shape number `shape`.
 fn placed_words(shape: u32, address: u64) -> [u32; 2] {
@@ -1220,6 +1288,7 @@ impl Views {
             return None;
         }
         let at = self.shapes.len() as u32;
+        shape_census(&shape);
         self.shapes.push(shape);
         self.shape_index.insert(shape, at);
         Some(at)
@@ -1584,7 +1653,10 @@ pub(crate) extern "system" fn create_placed_srv(
     desc: *const [u32; 16],
     handle: u64,
 ) {
-    if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+    if let (Some(mut resource), Some(mut desc)) = (words(resource), words(desc)) {
+        if placed_clean() {
+            clean_placed(false, &mut resource, &mut desc);
+        }
         record(handle, View::Placed(false, resource, desc));
     }
 }
@@ -1595,8 +1667,54 @@ pub(crate) extern "system" fn create_placed_uav(
     desc: *const [u32; 16],
     handle: u64,
 ) {
-    if let (Some(resource), Some(desc)) = (words(resource), words(desc)) {
+    if let (Some(mut resource), Some(mut desc)) = (words(resource), words(desc)) {
+        if placed_clean() {
+            clean_placed(true, &mut resource, &mut desc);
+        }
         record(handle, View::Placed(true, resource, desc));
+    }
+}
+
+/// The words of a placed view's descriptions that no field holds are made 0 before the view is kept
+/// ([`clean_placed`]; on by default, `VICTORY_PLACED_CLEAN=0` keeps them as the title wrote them).
+///
+/// The title leaves them as its stack had them: a 45-minute session (2026-11-30) made the 2^22 shapes of
+/// placed views (meant to be as many as its kinds of textures) in 13 minutes, and from then on each new
+/// view was a table entry that nothing frees: 14.7 million entries, 6.2 GB, and our own small blocks 0.8 ->
+/// 8 GB, while the frame rate fell from 18-20 to 6-8 and the PC's free memory to 244 MB.
+/// `VICTORY_SHAPE_CENSUS=1` (sh1): of 755,253 shapes in four minutes, the words with most values were the
+/// view description's word 3 (65,536 and more), the resource description's words 1 and 13 (17,323 and
+/// 9,655) and the view's word 9 (15,749): padding, and union words the view's kind does not use.
+/// With them made 0 (sh2): 23,335 shapes in four minutes (the rest are buffer views' offsets and
+/// sizes), the table 244 -> 10 MB, the picture the same (no one-frame artifact in the recording).
+fn placed_clean() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_CLEAN").is_none_or(|v| v != "0"))
+}
+
+/// Zeroes what no field holds in a placed view's descriptions: in the resource's
+/// (`D3D12_RESOURCE_DESC`, 13 words of fields in 14) the word after `Dimension` (`Alignment` is 64-bit)
+/// and the last; in the view's (`D3D12_SHADER_RESOURCE_VIEW_DESC` or `D3D12_UNORDERED_ACCESS_VIEW_DESC`
+/// in words 0-9; the address in 10-11 and the console's words after it are left as they are) the word
+/// before a shader resource view's union and the union's words past those of the view's kind. A kind
+/// not known keeps every word.
+fn clean_placed(unordered: bool, resource: &mut [u32; 14], desc: &mut [u32; 16]) {
+    resource[1] = 0;
+    resource[13] = 0;
+    // (first word of the union, words of each dimension's member from `D3D12_SRV_DIMENSION` /
+    // `D3D12_UAV_DIMENSION` 0 on; 0: not known.)
+    const SRV: [usize; 12] = [0, 5, 3, 5, 4, 6, 1, 2, 3, 3, 5, 2];
+    const UAV: [usize; 9] = [0, 7, 1, 3, 2, 4, 1, 2, 3];
+    let (start, used) = if unordered {
+        (2, UAV.get(desc[1] as usize).copied().unwrap_or(0))
+    } else {
+        desc[3] = 0;
+        (4, SRV.get(desc[1] as usize).copied().unwrap_or(0))
+    };
+    if used > 0 {
+        for w in &mut desc[start + used..10] {
+            *w = 0;
+        }
     }
 }
 
@@ -1803,6 +1921,38 @@ static FUNCTIONS: Table<24> = {
     f[10] = start as *const (); // 0x50 GPU
     Table(f)
 };
+
+#[cfg(test)]
+mod placed_clean_tests {
+    use super::clean_placed;
+
+    #[test]
+    fn padding_and_unused_union_words_are_zeroed() {
+        // A 2-D texture view: format, dimension 4, mapping, padding, then most detailed mip, mip
+        // levels, plane slice, minimum LOD clamp; words 8 and 9 unused.
+        let mut resource = [3, 0xdead, 0, 0, 256, 0, 256, 0x0001_0009, 71, 1, 0, 0, 0, 0xbeef];
+        let mut desc = [71, 4, 0x1688, 0xfbea80, 0, 9, 0, 0, 0x1234, 0x3f7f875d, 0x1000, 0x5, 7, 0, 0, 1];
+        clean_placed(false, &mut resource, &mut desc);
+        assert_eq!(resource, [3, 0, 0, 0, 256, 0, 256, 0x0001_0009, 71, 1, 0, 0, 0, 0]);
+        assert_eq!(desc, [71, 4, 0x1688, 0, 0, 9, 0, 0, 0, 0, 0x1000, 0x5, 7, 0, 0, 1]);
+        // A 2-D array view uses all six union words.
+        let mut desc = [71, 5, 0x1688, 0x77, 1, 2, 3, 4, 5, 0x3f80_0000, 0, 0, 0, 0, 0, 0];
+        clean_placed(false, &mut resource, &mut desc);
+        assert_eq!(desc, [71, 5, 0x1688, 0, 1, 2, 3, 4, 5, 0x3f80_0000, 0, 0, 0, 0, 0, 0]);
+        // A buffer view: first element (two words), elements, stride, flags; word 9 unused.
+        let mut desc = [0, 1, 0x1688, 9, 0x40, 0, 100, 16, 0, 0xabc, 0, 0, 0, 0, 0, 0];
+        clean_placed(false, &mut resource, &mut desc);
+        assert_eq!(desc, [0, 1, 0x1688, 0, 0x40, 0, 100, 16, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // An unordered 2-D view: mip slice and plane slice from word 2 on.
+        let mut desc = [28, 4, 3, 0, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0, 0, 0, 0, 0, 0];
+        clean_placed(true, &mut resource, &mut desc);
+        assert_eq!(desc, [28, 4, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // A kind not known keeps its words.
+        let mut desc = [28, 40, 3, 4, 5, 6, 7, 8, 9, 10, 0, 0, 0, 0, 0, 0];
+        clean_placed(true, &mut resource, &mut desc);
+        assert_eq!(desc, [28, 40, 3, 4, 5, 6, 7, 8, 9, 10, 0, 0, 0, 0, 0, 0]);
+    }
+}
 
 #[cfg(test)]
 mod tests {
