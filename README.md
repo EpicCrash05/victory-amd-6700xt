@@ -77,8 +77,14 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-30 (last updated 13:08 US Eastern)
+### 2026-11-30 (last updated 13:32 US Eastern)
 
+- **Alias copies straight across (+9% on the 4K FSR profile).** Textures the
+  game reads in another format than they were written (R32 as R9G9B9E5) were
+  copied through a buffer, two copies and two barriers each; now one direct
+  copy (from 101Leafy's fork). Series X without ray tracing, FSR 4
+  performance: 15.1 -> 16.5 rendered fps, frames over 50 ms 96% -> 69%, the
+  same picture in the recordings.
 - **Long sessions no longer slow down and eat memory.** Over a 45-minute
   session the frame rate fell from 18-20 to 6-8 fps and the game's memory grew
   from 26.7 to 41.2 GB until the PC had 244 MB free. The cause was a table of
