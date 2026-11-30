@@ -1025,3 +1025,18 @@ after loading in):
   `VICTORY_BUFFER_POOL_GUARD` stays off (1 GiB of guarded heaps at most, `VICTORY_BUFFER_POOL_GUARD_MB`); card sides
   stay committed. To bring the load fix's card half back, a card side would need what follows its view (the title's
   next bytes, as the PC side has) rather than a stand-in.
+
+## 2026-11-29 night: from the hub's pull requests (runs sl1, gs3)
+
+- Signed in to GitHub, the pull requests of trustno1-coder/VIctory-NVIDIA can be read: #3502 and #3578 cut the same
+  idle-texture look we timed at 23 ms (#3502 reports 22.9 ms average, 59.9 most, down to 1.8 / 3.5); #3446 makes
+  page marks pay off on an RTX 3080 (18.3 -> 20.0 fps; its key fix, clearing a list's unmarked ranges, does not
+  apply here: our lists build theirs anew at each reset); #3446's relay capture (`VICTORY_LAND_CAPTURE`) removes the
+  relay's fetch waits there (34-38 ms a frame), a lead for the ray-tracing presets.
+- #3578's idea, the look in time slices (`VICTORY_SWEEP_SLICE_US`, after BaRian29): at 2,000 us (sl1) the boat
+  scene's characters were nearly black while the boat was lit right; the same build with it off (gs3) was clean.
+  But sl1 also let textures go under the card's limit far more often (155 looks cut short; in gs3 the long look ran
+  8 times), so it may be letting go under that limit and not the slices. Off by default until that is told apart.
+- Reported by the user: in the interview scene the eyes' reflections are wrong (her glasses show a bright cloudy sky
+  indoors): reflection probes or the stand-ins (`ambient.rs`, `lightprobe.rs`) are the first suspects. Not looked
+  into yet. The intro and the boat scene after the interview are the checkpoints for picture faults.
