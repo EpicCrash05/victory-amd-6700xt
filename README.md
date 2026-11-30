@@ -50,7 +50,7 @@ All eight runs below: the same 4-minute cutscene, relay on, shaders and pipeline
 
 | Preset (`Launcher.cmd`) | `main` | `hardware-rt` | Notes |
 |---|---|---|---|
-| Series X, 1440p, ray tracing | **10.2-11.5 fps** | 8.4 fps | `main`: the submitting thread on a core of its own (`VICTORY_LANE_CORE`, runs xl1, xc1); `hardware-rt` run hxr1 behind, not yet looked into |
+| Series X, 1440p, ray tracing | **9.1-11.5 fps** | 8.4-8.9 fps | the submitting thread on a core of its own (`VICTORY_LANE_CORE`); both branches run the same code here, and `main` measured 9.1 right after the fork: the PC slows over an evening of runs |
 | Series S, 1080p (FidelityFX), ray tracing | 18.3 fps | **19.9 fps** | `hardware-rt` run rpf2: no frame over 0.35 s |
 | Series X, 1440p, no ray tracing | **18.5 fps** | 16.7 fps | |
 | Series S, 1080p (FidelityFX), no ray tracing | **25.1 fps** | 22.4 fps | the card is the limit (99 % busy); run cp1: the slowest tenth 19.2 fps, no frame over 0.35 s |
@@ -80,7 +80,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 20:06 US Eastern)
+### 2026-11-29 (last updated 20:26 US Eastern)
 
 - **Ports from a survey of the other forks.** The 1,030 active forks of
   Marvisak/VIctory and the VIctory repos search finds were read commit by
@@ -91,6 +91,10 @@ One entry per day of work, newest first. The run-by-run measurements are in
   74 against 124-130. The survey, what was taken and what was left and why,
   is in [docs/fork-survey-2026-11-29.md](docs/fork-survey-2026-11-29.md).
 
+- **`hardware-rt` behind `main` on Series X with ray tracing: mostly drift.**
+  The fork measured 8.4-8.9 fps; `main`, run right after, 9.1 (10.2-11.5
+  earlier tonight). Same code, settings and caches on that preset: the PC slows
+  over a long evening of runs. Numbers in the table are best-of-evening.
 - **Tried from the D3D12 guidance, no gain**: one submission call instead of
   several (worse: 22.8 fps against 25.1), windows of game memory in CPU-visible
   VRAM (no change). Series X without ray tracing now 19.8 fps (from 18.5).
