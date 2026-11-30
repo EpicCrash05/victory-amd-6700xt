@@ -122,9 +122,9 @@ if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
 # Series S 23.6, 23.6, 23.9, 24.0 fps (uq1, uq2, uqa, pc1) against 23.0-23.5, the slowest tenth 14.2-16.7 against 14.9,
 # the picture unchanged (recorded, uqa). With ray tracing no gain (Series X 9.8 against 10.4, xq1): left as it was.
 if ($NoRayTracing) { $settings.VICTORY_UP_QUEUE = '1' }
-# With ray tracing our submitting thread is the limit: a core of its own (runs xl1, xp0, xc1: 9.9-11.5 fps
-# against 9.3, the slowest tenth 5.6-6.9 against 3.5-4.1, on Series X).
-if (-not $NoRayTracing -and -not $settings.Contains('VICTORY_LANE_CORE')) { $settings.VICTORY_LANE_CORE = '1' }
+# Series X with ray tracing: our submitting thread is the limit there, a core of its own (runs xl1, xp0, xc1: 9.9-11.5 fps
+# against 9.3, the slowest tenth 5.6-6.9 against 3.5-4.1). Not Series S: there it cost (rpf1 15.9 fps, rpf2 without 19.9).
+if (-not $NoRayTracing -and $Console -eq 'series-x' -and -not $settings.Contains('VICTORY_LANE_CORE')) { $settings.VICTORY_LANE_CORE = '1' }
 # Without ray tracing the texture pass does not triple its budget for a backlog (VICTORY_TEXTURE_CATCHUP=0):
 # Series S 24.4 and 24.8 fps (tc0, tc1) against 24.0 (pc1), the slowest tenth 17.6 and 18.1 against 14.2, frames over
 # 100 ms 102 and 130 against 177 in four minutes, the same picture (recorded). With ray tracing worse (tcx): left on.

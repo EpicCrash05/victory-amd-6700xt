@@ -967,3 +967,7 @@ after loading in):
 - `VICTORY_LANE_CORE=1` (the submitting thread on a core of its own) on Series X with ray tracing: 11.5, 9.9 and
   10.2 fps (xl1, xp0, xc1) against 9.3 (bt1, tcx), the slowest tenth 5.6-6.9 against 3.5-4.1. `play-amd.ps1` sets it
   for the ray-tracing presets.
+- On Series S with ray tracing (`hardware-rt`) a core of its own cost: 15.9 fps with it (rpf1), 19.9 without (rpf2,
+  the best Series S ray-tracing run yet: the slowest tenth 13.2, frames over 250 ms 2, the longest 0.35 s). There the
+  submitting thread is not alone in the way, and the core it takes is missed by the helpers. `play-amd.ps1` sets
+  `VICTORY_LANE_CORE=1` for Series X with ray tracing only.
