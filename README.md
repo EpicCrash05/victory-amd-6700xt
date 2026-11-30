@@ -49,7 +49,7 @@ All eight runs below: the same 4-minute cutscene, relay on, shaders and pipeline
 |---|---|---|---|
 | Series X, 1440p, ray tracing | **10.2-11.5 fps** | 9.9 fps | the submitting thread on a core of its own (`VICTORY_LANE_CORE`, runs xl1, xc1); 160 lists in the air with card steps learning |
 | Series S, 1080p (FidelityFX), ray tracing | 18.3 fps | **19.9 fps** | `hardware-rt` run rpf2: no frame over 0.35 s |
-| Series X, 1440p, no ray tracing | **18.5 fps** | 16.7 fps | |
+| Series X, 1440p, no ray tracing | **19.8 fps** | 16.7 fps | run xn1, into the open world on foot |
 | Series S, 1080p (FidelityFX), no ray tracing | **25.1 fps** | 22.4 fps | the card is the limit (99 % busy); run cp1: the slowest tenth 19.2 fps, no frame over 0.35 s |
 
 ![Average frame rate by preset on both branches](docs/images/fps-by-preset.svg)
@@ -77,7 +77,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 19:44 US Eastern)
+### 2026-11-29 (last updated 20:06 US Eastern)
 
 - **Ports from a survey of the other forks.** The 1,030 active forks of
   Marvisak/VIctory and the VIctory repos search finds were read commit by
@@ -88,6 +88,9 @@ One entry per day of work, newest first. The run-by-run measurements are in
   74 against 124-130. The survey, what was taken and what was left and why,
   is in [docs/fork-survey-2026-11-29.md](docs/fork-survey-2026-11-29.md).
 
+- **Tried from the D3D12 guidance, no gain**: one submission call instead of
+  several (worse: 22.8 fps against 25.1), windows of game memory in CPU-visible
+  VRAM (no change). Series X without ray tracing now 19.8 fps (from 18.5).
 - **A fault found in the freeze fix, and fixed.** Placing the card's side of
   those copies made a character's hands show coloured noise on Series X with ray
   tracing. Only the PC's side is placed now; the card's side is a buffer of its

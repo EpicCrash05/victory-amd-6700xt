@@ -971,3 +971,17 @@ after loading in):
   the best Series S ray-tracing run yet: the slowest tenth 13.2, frames over 250 ms 2, the longest 0.35 s). There the
   submitting thread is not alone in the way, and the core it takes is missed by the helpers. `play-amd.ps1` sets
   `VICTORY_LANE_CORE=1` for Series X with ray tracing only.
+
+## 2026-11-29 night: what the D3D12 guidance suggests, tried (runs xn1, wb1, oc1)
+
+- Series X without ray tracing with tonight's defaults (xn1): 19.8 fps (18.5 before); it reached walking on the beach,
+  where a few frames take 1-2 s.
+- AMD's and NVIDIA's guidance is 5-10 `ExecuteCommandLists` a frame (each a flush on the card and ~60 us of the
+  system's scheduling), and on AMD a fence signal is about a wait for idle. Here a joined submission's parts went in
+  a call each (~37 calls a frame). New `VICTORY_ONE_CALL=1` (off) sends them in one (oc1): 22.8 fps against 25.1, the
+  slowest tenth 12.7 against 19.2: worse. The calls of their own stay.
+- CPU-visible card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`, resizable BAR) for windows of title memory, the card being
+  the limit here (`VICTORY_WINDOWS_BAR_MB=512`, wb1): 24.9 fps against 25.1, no gain (as runs 28, 94 and 160 found
+  with ray tracing).
+- Narrower barrier scopes (compute to compute) are much cheaper on AMD in its talks, but the enhanced global
+  barrier that would say so (`VICTORY_GROUP_ENHANCED`) measured worse in run 167; the legacy UAV barrier stays.

@@ -3798,6 +3798,15 @@ fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow:
 /// in calls of their own, and everything they refresh is brought up to date in
 /// front of the first ([`refresh_front`], without which a later part's title
 /// bytes under an earlier part's declared writes would go missing).
+/// Whether a joined submission's parts go to the queue in one call
+/// (`VICTORY_ONE_CALL=1`; off: a call each, as before). AMD's and NVIDIA's
+/// guidance is 5-10 calls a frame: each is a flush on the card and ~60 us of
+/// the system's scheduling.
+fn one_call() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ONE_CALL").is_some_and(|v| v == "1"))
+}
+
 pub(crate) fn joins() -> (usize, usize) {
     if ahead_of_writes() { joins_asked() } else { (1, 1) }
 }
@@ -7071,7 +7080,9 @@ impl Host {
                 lists.push(Some(behind));
                 firsts.iter_mut().for_each(|first| *first += 1);
             }
-            let cuts: Vec<usize> = parts.iter().filter_map(|&n| firsts.get(n).copied()).collect();
+            // (`VICTORY_ONE_CALL=1`: the joined parts in one call; each call
+            // costs the card a flush on AMD, and ~37 a frame went before.)
+            let cuts: Vec<usize> = if one_call() { Vec::new() } else { parts.iter().filter_map(|&n| firsts.get(n).copied()).collect() };
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;
