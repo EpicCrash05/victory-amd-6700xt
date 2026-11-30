@@ -123,6 +123,9 @@ struct Card {
     /// first declared for the copy, and compared with the card's side, on
     /// the card, after each submission that declares some.
     before: Mutex<Option<ID3D12Resource>>,
+    /// The heap slot `before` is placed in (`VICTORY_HASH_POOL`), retired
+    /// when the copy goes.
+    before_slot: Mutex<Option<crate::suballoc::Slot>>,
     /// Offsets of the copy whose bytes changed on the CPU's side and have
     /// not gone to the card's side yet.
     dirty: Mutex<Vec<(usize, usize)>>,
@@ -3040,6 +3043,9 @@ impl Drop for Shadow {
             if card.before.get_mut().unwrap_or_else(|e| e.into_inner()).is_some() {
                 CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
             }
+            if let Some(slot) = card.before_slot.get_mut().unwrap_or_else(|e| e.into_inner()).take() {
+                crate::host::retire(slot);
+            }
         }
     }
 }
@@ -5146,7 +5152,10 @@ impl Shadow {
     /// Whether one was made now: the caller fills it, whole, from the
     /// card's side before the submission's lists run. Without one (no
     /// memory) every piece of a declared range is fetched.
-    pub(crate) fn card_make_before(&self, make: impl FnOnce(u64) -> Option<ID3D12Resource>) -> bool {
+    pub(crate) fn card_make_before(
+        &self,
+        make: impl FnOnce(u64) -> Option<(ID3D12Resource, Option<crate::suballoc::Slot>)>,
+    ) -> bool {
         let Some(card) = &self.card else {
             return false;
         };
@@ -5154,7 +5163,10 @@ impl Shadow {
         if before.is_some() {
             return false;
         }
-        *before = make(card.size);
+        if let Some((buffer, slot)) = make(card.size) {
+            *before = Some(buffer);
+            *card.before_slot.lock().unwrap_or_else(|e| e.into_inner()) = slot;
+        }
         if before.is_some() {
             CARD_BYTES[1].fetch_add(card_hash_bytes(card.size), Ordering::Relaxed);
         }
@@ -5372,6 +5384,7 @@ impl Shadow {
             shadow.card = Some(Card {
                 staging: none(),
                 before: Mutex::default(),
+                before_slot: Mutex::default(),
                 dirty: Mutex::default(),
                 sent: Mutex::default(),
                 touched: Default::default(),
@@ -5548,6 +5561,7 @@ mod land_tests {
         shadow.card = Some(Card {
             staging: buffer,
             before: Mutex::default(),
+            before_slot: Mutex::default(),
             dirty: Mutex::default(),
             sent: Mutex::default(),
                 touched: Default::default(),
@@ -5992,6 +6006,7 @@ fn lookup(address: u64, len: u64, any: bool) -> Option<Arc<Shadow>> {
                 let card = Card {
                     staging: buffer,
                     before: Mutex::default(),
+                    before_slot: Mutex::default(),
                     dirty: Mutex::default(),
                     sent: Mutex::default(),
                 touched: Default::default(),
@@ -6237,6 +6252,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     shadow.card = Some(Card {
         staging,
         before: Mutex::default(),
+        before_slot: Mutex::default(),
         dirty: Mutex::default(),
         sent: Mutex::default(),
         touched: Default::default(),
@@ -6326,6 +6342,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             let card = Card {
                 staging: buffer,
                 before: Mutex::default(),
+                before_slot: Mutex::default(),
                 dirty: Mutex::default(),
                 sent: Mutex::default(),
                 touched: Default::default(),

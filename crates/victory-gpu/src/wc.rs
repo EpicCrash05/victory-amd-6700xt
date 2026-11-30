@@ -37,7 +37,36 @@ const WRITE_COMBINED: u32 = 0x400;
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_STATS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_STATS").is_some_and(|v| v == "1") || skip_back())
+}
+
+/// Whether what shaders wrote to write-combined title memory stays on the card instead of being copied back
+/// (`VICTORY_SKIP_WC_BACK=1`; off by default), except declared ranges of at most `VICTORY_SKIP_WC_KEEP` bytes
+/// (1 MiB): the console's CPU writes such memory and does not read it back (uncached reads are slow), so what the
+/// card writes there is the card's alone; small ranges (an exposure, a count the title may read) still come back.
+/// After kylepelham/El1xr's `VICTORY_SKIP_WC_BACK` (from fxceless/victory-fork #868, #1379), written anew here.
+pub(crate) fn skip_back() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_WC_BACK").is_some_and(|v| v == "1"))
+}
+
+/// `VICTORY_SKIP_WC_KEEP`: declared ranges of at most this many bytes are copied back all the same.
+pub(crate) fn keep_bytes() -> usize {
+    static KEEP: OnceLock<usize> = OnceLock::new();
+    *KEEP.get_or_init(|| std::env::var("VICTORY_SKIP_WC_KEEP").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1 << 20))
+}
+
+/// Pieces left on the card by [`skip_back`] since the frame line took them: count, bytes.
+pub(crate) static SKIPPED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// Whether shader writes declared over `[from, to)` of title memory are left on the card ([`skip_back`]): the range
+/// is over [`keep_bytes`] and lies wholly in one stretch the title asked for as write-combined.
+pub(crate) fn leave_on_card(from: usize, to: usize) -> bool {
+    if !skip_back() || to <= from || to - from <= keep_bytes() {
+        return false;
+    }
+    let map = ranges().read().unwrap_or_else(|e| e.into_inner());
+    matches!(map.range(..=from).next_back(), Some((_, &(end, Kind::WriteCombined))) if to <= end)
 }
 
 /// Start of a range -> (end, kind); ranges never overlap.
@@ -138,6 +167,10 @@ pub(crate) fn log(sample: Sample) {
     let Some((up, back)) = sample else {
         return;
     };
+    if skip_back() {
+        let [n, bytes] = [0, 1].map(|i| SKIPPED[i].swap(0, Ordering::Relaxed));
+        tracing::info!(pieces = n, mb = bytes as f64 / 1e6, "left on the card, not copied back (VICTORY_SKIP_WC_BACK) since the last line");
+    }
     let mut noted = [0u64; KINDS];
     for (start, (end, k)) in ranges().read().unwrap_or_else(|e| e.into_inner()).iter() {
         noted[*k as usize] += (end - start) as u64;

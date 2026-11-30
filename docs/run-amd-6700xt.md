@@ -1054,3 +1054,157 @@ after loading in):
   now always: Series S without ray tracing (fs1, with fresh-first) 24.5 fps against 24.9 (gs3), frames over 250 ms
   3 against 14, the worst 0.33 s against 3.1 s; Series S with ray tracing (fr0) 18.1 fps, the slowest tenth 13.0,
   the worst frame 0.44 s. Pictures clean at the boat scene.
+
+## 2026-11-29 night: the core options together on Series S with ray tracing; hashes pooled (runs cf1, fc1, hp1)
+
+- The user asked whether options that measured worse alone help together. Series S with ray tracing, back to back
+  on one build against fr0 (18.1 fps, slowest tenth 13.0, frames over 250 ms 2): `VICTORY_LANE_CORE=1` +
+  `VICTORY_FAST_CORES=1` (cf1) 19.6 fps, slowest tenth 12.2, 4 over 250 ms and one load frame of 3.9 s;
+  `VICTORY_FAST_CORES=1` alone (fc1, #3416's whole change) 19.3 fps, slowest tenth 13.9, 6 over 250 ms, worst 0.33 s.
+  A second pair against drift: the default again (bs2) 19.1 fps, slowest tenth 11.8, 13 over 250 ms; the fast
+  cores again (fc2) 18.4, 12.6, 4. So 18.1-19.1 without and 18.4-19.6 with: within what runs differ by, the
+  frames over 250 ms a little fewer with them (4-6 against 2-13). Defaults left as they are.
+- trustno1-coder/VIctory-NVIDIA #3592 found the card copies' piece-hash buffers made one by one on the submitting
+  thread (871 ms of one frame there). Here they are made the same way (`Host::uav_buffer`), so new
+  `VICTORY_HASH_POOL=1` (off) places them in the buffer pool's card heaps instead (only our compare reads them, so
+  what lies past them does not matter). hp1 (with the fast cores): ~2,000 hashes placed, 19.0 fps, but each took a
+  64 KiB slot for a few hundred bytes (5 more heaps, 160 MB of the card's memory at 11.4 of 12 GB), and frames
+  over 250 ms 12 against 6, one of 4.1 s. Off. Doing it right takes #3592's slices of one shared buffer (the
+  compare reading at an offset), not a resource each.
+
+## 2026-11-30 early: mixtures of switches that did nothing alone, and the process at High priority (runs pr1, mx1b, mx2, mxp1, xb1, xm1)
+
+The card's "usage" reads ~99% even while loading or held at 30 fps, so load is judged by power against the 280 W
+limit and clock against 2,800 MHz: at ~2,760 MHz and 135-155 W the card waits on the CPU side in every preset.
+
+| run | preset | settings | fps | slowest tenth | over 100 / 250 ms | W |
+|---|---|---|---|---|---|---|
+| bs2 | Series S RT | default | 19.1 | 11.8 | 174 / 13 | 144 |
+| pr1 | Series S RT | game process at High priority | 18.9 | 14.6 | 126 / 3 | 149 |
+| mx1b | Series S RT | `PIPE=1` + `LANE_CORE=1` + `FAST_CORES=1` | 19.8 | 12.6 | 173 / 11 (one 4.0 s) | 150 |
+| mx2 | Series S RT | `WINDOWS_BAR_MB=512` + `TEX_UP_QUEUE=1` + `FAST_CORES=1` | 19.9 | 12.2 | 141 / 3 | 152 |
+| mxp1 | Series S RT | mx1b's at High priority | 18.6 | 12.9 | 189 / 16 (one 3.7 s) | 143 |
+| xb1 | Series X RT | default | 10.6 | 6.6 | 652 / 49 | 125 |
+| xm1 | Series X RT | mx2's | 10.4 | 6.1 | 891 / 39 | 128 |
+
+- The same settings swing ~1 fps between runs (mx1b 19.8, mxp1 18.6); the defaults ran 18.1-19.1. The mixtures
+  sit at the top of that range on Series S with ray tracing but not on Series X with ray tracing, where the CPU
+  side limits most. No default changed. The first mx1 run crashed at the title in OBS's `graphics-hook64.dll`
+  (its game capture hooked in) with `PIPE=1`; the rerun was fine.
+- High priority for the whole process steadied pr1 (fewest long frames) but not mxp1: not a lever either.
+- These switches move where the submitting thread's work runs, not how much of it there is (~107 ms a frame on
+  Series X with ray tracing, ~30 ms of it settles). The lead that cuts it is #3446's relay capture
+  (`VICTORY_LAND_CAPTURE`), which removed 34-38 ms a frame of the relay's fetch waits on its author's card.
+
+## 2026-11-30: the relay's capture (#3446, `VICTORY_LAND_CAPTURE`), ported (runs lc0, lc1, lc2)
+
+- Ported from trustno1-coder/VIctory-NVIDIA #3446 (closed, not merged), the capture half only (its page marks change
+  every shader and our compare has marks of its own): the compare of a flown range copies each 64 KiB piece it
+  finds changed into a slot of a ring in PC memory, in the same submission, and the thread that lands merges those
+  pieces with no fetch of its own (`Host::land_captured`); pieces past a plan's slots are fetched as before. New
+  root parameters on the compare (slots, capture; 11 constants), the ring (`CaptureRing`, its test from the PR), a
+  line per frame of what was captured. Off by default; `VICTORY_LAND_CAPTURE_MB` (128) sizes the ring.
+- Series X with ray tracing, all on this build, back to back: off (lc0) 11.8 fps, slowest tenth 6.9, frames over
+  100 ms 498; on with 128 MB (lc1) 9.7, 4.2, 796 (439 pieces a frame captured, 369 still fetched: the slots ran
+  out); on with 512 MB (lc2) 9.9, 4.1, 545 (855 captured, 46 MB a frame, none fetched).
+- The user saw the interview's background go brighter and darker in lc1, and much late pop-in in lc2 (the texture
+  pass made 18,600 slots due against 38,900 in lc0). One-frame flicker in the recordings is not more (lc0 271 of
+  3,247 game frames, lc2 232 of 2,596, none big), so the brightness change is slower than a frame.
+- Why it does not pay here: the fetch is not what holds the frame. Both runs spend 57-60 ms a frame in 3 settles,
+  the title reading memory flights write (fills of upload memory), waiting for the card; merging the captured
+  pieces from PC memory took longer (10.3 ms a frame against 7.7). Left off.
+- Title memory used in place, as AnyPS5 (host-pointer imports) and shadPS4 (memory mapped placed) do it:
+  `VICTORY_INPLACE=1` (ip1, Series X with ray tracing; 75 windows, 352 MB, opened as host heaps on the title's own
+  pages): 9.6 fps against 11.8 (lc0), slowest tenth 5.9, frames over 100 ms 751 against 498; the settles the same
+  (61 ms a frame); one-frame flicker 283 (none big). The user saw less pop-in than lc2 but some, and the stutter
+  back. The in-place heaps are PC memory in the driver's 2 GiB segment that uploads use too. Left off.
+- So on Series X with ray tracing the frame is held by 3 settles a frame (57-61 ms): the title fills upload memory
+  from memory that flights in the air write, and the submitting thread waits for the card. Neither the capture
+  nor in-place windows touch that wait; it is the next thing to go after.
+
+## 2026-11-30 early: what holds Series X with ray tracing, the card's memory, and the interview's flicker (runs hm1, hm2, hm2b, rp1, ml1, xb2, rr0)
+
+- The 57-61 ms a frame of settles are three small fills (0x190, 0x120, 0xd0 bytes) of bytes a flight's shader
+  declares it writes, refused on the card (`card_steps` "a fill reads a place the title was found writing after
+  sending"). But removing that wait (`VICTORY_LEARN_SNAPSHOT=1`, ls1, earlier) gave 10.5 fps against ~10: the
+  submitting thread waits because the card is busy. Run 112's timing (title 73.7 ms of card time a frame, ours ~12)
+  matches lc0's 85 ms frames, and the thread that lands waits 50 ms a frame for the card. The card is the limit,
+  at full clock and 125-150 W of 280: stalled on memory, with the heaviest translated programs at 256 VGPRs
+  (runs 158-159's register survey).
+- **`hardware-rt`'s mirror and the card's memory.** With `VICTORY_HWRT=1` (hm1) the card's memory is over its
+  budget: 11,494 MB in use against 10,931 (main, lc0: 9,783 against 10,803). Windows then moves allocations to the
+  PC's memory and pauses the process now and then, which fits the plan's unexplained six-fold slowdown of the
+  emulated walkers with the mirror on (ht1). hm1 8.8 fps. OBS's encoder (on the same card) failed in that run. With
+  the title buffers' card copies capped at 384 MB (`VICTORY_CARD_BUFFERS_MB=384`, hm2b) it fits (9,920 of 11,111
+  MB) and ran 9.2 fps; hm2, the same settings, removed the device 33 s in (the mirror's known intermittent hang).
+- New `VICTORY_RESIDENCY_HIGH=1` (off; both branches): our buffers in the card's memory (and the mirror's
+  structures) get high residency priority, so that over the budget Windows demotes other things first (after the
+  D3D12 residency documentation and NVIDIA's memory guidance). Main never goes over its budget, so no effect
+  there: rp1 11.2 fps against xb2 10.8 (the evening's drift: lc0 11.8 two hours earlier). To try with the mirror.
+- New `VICTORY_LOD_BIAS=<levels>` and `VICTORY_MIN_LOD=<level>` (off): every sampler's bias, and a floor on the most
+  detailed level sampled through a mip filter. ml1 (`VICTORY_MIN_LOD=1`): 9.0 fps against 10.8: slower, not
+  faster. Left off.
+- The interview's flickering light (the user saw it in lc1, hm2b and others): six game frames of lc0 (the default
+  build, 1:53.6) show the wall behind her dropping to a dark, smoky look for a frame and coming back at different
+  brightness: the room's ray-traced lighting. The brightness tracker (`pulse.py`) finds runs of one-frame drops in
+  the right part of the picture at 1:45-1:54 in lc0, not in xb2 (the same settings): it comes and goes. With the
+  relay off (rr0, 6.7 fps) none at that spot either, which does not settle it. Open.
+
+## 2026-11-30: FSR 4 on the 4K profile, a faster FSR 4 built from source, and other Xbox Series layers (runs fo1, fp1, fp2)
+
+- The title's FidelityFX calls are served by AMD's PC upscaler from `VICTORY_FIDELITYFX_DIR` with
+  `VICTORY_FSR_4K` (`-Fsr4K`; Series X, 3840x2160 output). With AMD's FSR 4.1.2 (FidelityFX SDK 2.4.0, 4.1.2.4555),
+  performance mode (1920x1080 rendered), no ray tracing (fo1): 16.2 fps, the slowest tenth 10.6, the card at 189 W
+  (the most any run drew); the picture loses the dithered look of the 1440p presets.
+- zgauthier2000/fsr4-shader-performance-overrides (faster FSR 4 shaders for RX 6000/7000, built into AMD's DLL): built
+  here from its source, nothing prebuilt. AMD's 4.1.1.2740 DLL (the patcher's input, SHA-256 d0dcccc7...) is the one
+  BeamNG.drive ships; its 522 FSR 4 shaders extracted (`dll/extract_shaders.py`), 198 rewritten with the RX 6000 options
+  of its releases (`DOT4=swap POSORDER=driver PREPASS=hybrid PQ_ORDER=driver INTCONV=direct`) by a Windows copy of
+  `windows/dxil/build_dxil_overrides.sh` (the Windows SDK's dxc.exe and dxcompiler.dll; `dxilasm` rewritten in Rust,
+  `I:\Claude\fsr4\dxilasm`), then `patch_upscaler_dll.py --any-gpu --name 4.1.2-exact-r2-build`
+  (`I:\Claude\fsr4\patched`). The layer takes it as 4.1.2. fp1 (first run, its shaders compiled by the driver as they
+  came): 14.7 fps against fo1's 16.2. fp2 repeats it with the driver's cache warm.
+- Other Xbox Series layers (GitHub search, 2026-11-30): kylepelham/El1xr (a VIctory derivative, GPL-3.0, ~24 fps at
+  1440p on an RTX 5090) fixed two flickers we see in the interview: `VICTORY_TABLE_NULL_ONCE` (a descriptor table
+  emptied a texture's slot each time its prepare work was pruned: the background dark for one frame) and
+  `VICTORY_AMBIENT_ONCE_SUB` (its ambient stand-in's feedback strobed indoor light every two frames). Neither base
+  mode (`VICTORY_TABLE_DEFER`, `VICTORY_AMBIENT_ONCE`) is in this tree; our own stand-in (`VICTORY_AMBIENT=0.8`) is the
+  next suspect for the interview (a run with `-NoAmbient`). voidopcode/vilocity (no license: ideas only) runs AMD's
+  FSR frame generation from the PC upscale (`ffxCreateContextDescFrameGenerationSwapChainForHwndDX12`, the prepare
+  pass after each upscale with its depth, motion vectors and camera), as AMD's integration guide does; the title
+  never asks for it. Also: zortos293/XSEmu, sammwyy/xvalkyrie (Durango/Scarlett shader translator to HLSL),
+  XPortPC, TomBox, AnyXboxX. AnyPS5's forks are same-day copies; its ARM port aside, nothing for this.
+
+## 2026-11-30 night: AMD frame generation on the 4K FSR profile (runs fg1, fg2, fu1-fu4, fp3)
+
+Rendered fps below is the game's frames our presenter presented (scratchpad `pacing.py`); displayed fps is
+Afterburner's, which counts frame generation's frames too. Gains are judged on rendered fps.
+
+- New `VICTORY_FSR_FRAMEGEN=1` (`crates/victory-gpu/src/fsr_fg.rs`, off): AMD's FSR frame generation
+  (`amd_fidelityfx_framegeneration_dx12.dll` in `VICTORY_FIDELITYFX_DIR`, SDK 2.4.0): the presenter's swap chain is
+  the SDK's (`ffxCreateContextDescFrameGenerationSwapChainForHwndDX12`), and after each title upscale
+  (`victory-hle`'s `fidelityfx`) the frame is configured and its prepare pass recorded on the same list with the
+  upscale's depth, motion vectors, jitter and camera; presents with no upscale (menus) have it off. Layouts checked
+  against the SDK headers in a test. A lock keeps the prepare (title thread) and `Present` (ours, which runs the
+  generation) apart, as AMD's thread-safety rules ask: without it the card faulted 51 s in (fg1).
+- fg2 (FSR 4.1.2 performance, Series X, no ray tracing): rendered 15.8 fps (15.9 without, fo1), displayed 29.9
+  (16.2), stable 4 minutes; in play as clean as without (one-frame flicker 258 against 256; two big ones, both at the
+  start-up screens).
+- New `VICTORY_FSR_4K=ultra` (FFX's ultra performance, 1280x720 to 4K). fu1: rendered 19.7, displayed 37.2, but the
+  user saw artifacts: 34 big, 698 small. Frame generation had the HDR flag on (the upscaler's colour input is HDR,
+  0x29), but our back buffer is 8-bit SDR: the flag now only for a float swap chain (fu2: 63 big, 683; so not that).
+- The big ones are the relay's exploding meshes (a character blown into slabs for a frame), which frame generation
+  then shows twice. Card steps' learned pages fix those with ray tracing on; `play-amd.ps1` turns them off without
+  it. fu3 (ultra, frame generation, `VICTORY_CARD_STEPS_LEARN=1`): 1 big (the start-up flash), 351 small; rendered
+  13.8 fps (against 17.0 in fu2, partly the evening's drift).
+- New `VICTORY_SKIP_WC_BACK=1` (off; after El1xr's, written anew in `wc.rs`): declared ranges over 1 MiB lying wholly
+  in write-combined title memory stay on the card. fu4 (fu3 + it): rendered 15.3, but 21 big again: what is left
+  there is uploaded over from stale title memory later. Left off.
+- Against drift (the PC slows over a night of runs): fg3 repeats fg2 two hours later, 13.5 fps rendered against 15.8.
+  So the learned places cost about 8% (fp3, performance with them, 12.4), not the 22% the plain comparison says.
+  Performance mode without them had one big frame only (fg3: the start-up flash); the thrown-off meshes are an ultra
+  performance matter. `play-amd.ps1` now turns the learned places on with `VICTORY_FSR_FRAMEGEN=1`.
+- New `VICTORY_FSR_PROVIDER=3` (off): FSR 3.1 (3.1.6 in SDK 2.4.0) where FSR 4.1.2 is offered. f31: rendered 14.4
+  against fg3's 13.5 (FSR 4 costs ~4-5 ms a frame at 4K on this card), but 17 big frames against 1. FSR 4 stays.
+- A bug of mine found by the sampler tests before the push: the `VICTORY_MIN_LOD` floor (default 0) raised
+  negative minimum levels of detail to 0 with the switch off. Runs from rp1 to f31 had that; fixed for fp4 on.

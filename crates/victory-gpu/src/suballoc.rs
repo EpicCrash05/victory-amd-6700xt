@@ -138,6 +138,23 @@ pub(crate) fn buffer(kind: Kind, size: u64) -> Option<Placed> {
     if !on() || kind == Kind::Card && !card_on() && !guarded {
         return None;
     }
+    place(kind, size, guarded)
+}
+
+/// Whether copies' piece hashes on the card are placed in slots
+/// (`VICTORY_HASH_POOL=1`; off: committed, as before).
+pub(crate) fn hash_pool() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HASH_POOL").is_some_and(|v| v == "1"))
+}
+
+/// A placed buffer for the host's own use (no title shader reads it): not
+/// held to [`card_on`] or the guard. The caller fills it before use.
+pub(crate) fn own_buffer(kind: Kind, size: u64) -> Option<Placed> {
+    place(kind, size, false)
+}
+
+fn place(kind: Kind, size: u64, guarded: bool) -> Option<Placed> {
     // A guarded card side takes a slot of twice its bytes: what lies after
     // it is zero (slots of card sides are never used again), as nothing of
     // the title's lay after a committed buffer.

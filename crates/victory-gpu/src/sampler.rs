@@ -47,7 +47,11 @@ impl Fields {
         } else {
             linear(self.min) << 4 | linear(self.mag) << 2 | u32::from(self.mip == 2)
         };
+        // (`VICTORY_MIN_LOD`: the most detailed level sampled through a mip
+        // filter, a floor; with no mip filter, as the console has it.)
         let min_lod = finite_lod(self.min_lod, 0.0);
+        let floor = lod_floor();
+        let min_lod = if self.mip == 0 || floor <= 0.0 { min_lod } else { min_lod.max(floor) };
         // Without a mip filter the console clamps sampling to `min_lod`.
         let max_lod = if self.mip == 0 {
             min_lod
@@ -59,12 +63,8 @@ impl Fields {
             AddressU: address_mode(self.address[0]),
             AddressV: address_mode(self.address[1]),
             AddressW: address_mode(self.address[2]),
-            MipLODBias: if self.bias.is_nan() {
-                0.0
-            } else {
-                self.bias
-                    .clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
-            },
+            MipLODBias: (if self.bias.is_nan() { 0.0 } else { self.bias } + lod_bias())
+                .clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX),
             MaxAnisotropy: if aniso {
                 self.anisotropy.clamp(1, 16)
             } else {
@@ -226,4 +226,19 @@ mod tests {
         );
         assert_eq!(d.ComparisonFunc, D3D12_COMPARISON_FUNC_LESS_EQUAL);
     }
+}
+
+/// Added to every sampler's level-of-detail bias (`VICTORY_LOD_BIAS`, 0): a
+/// test of sampling less detail (less texture bandwidth, softer textures).
+pub(crate) fn lod_bias() -> f32 {
+    static BIAS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *BIAS.get_or_init(|| std::env::var("VICTORY_LOD_BIAS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
+}
+
+/// The most detailed level any sampler with a mip filter samples
+/// (`VICTORY_MIN_LOD`, 0): unlike the bias it holds for sampling at a given
+/// level too (what compute programs do).
+pub(crate) fn lod_floor() -> f32 {
+    static FLOOR: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| std::env::var("VICTORY_MIN_LOD").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
 }

@@ -117,6 +117,11 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # VICTORY_CARD_STEPS_LEARN=0 there brings the artifacts back, and the cap with it.
 if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
     if ($More['VICTORY_CARD_STEPS_LEARN'] -eq '0') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
+} elseif ($More['VICTORY_FSR_FRAMEGEN'] -eq '1') {
+    # With AMD frame generation (VICTORY_FSR_FRAMEGEN=1, the 4K FSR profile) each thrown-off mesh is shown twice
+    # (the generated frame is made from it): at ultra performance 34-63 such frames in four minutes without the
+    # learned places (fu1, fu2), 1 with them (fu3, the start-up flash), at about 8% of the rendered frame rate.
+    $settings.VICTORY_CARD_STEPS_LEARN = '1'
 } else { $settings.VICTORY_CARD_STEPS_LEARN = '0' }
 # Without ray tracing the bytes sent up to card copies go on a copy queue of their own (VICTORY_UP_QUEUE=1, upq.rs):
 # Series S 23.6, 23.6, 23.9, 24.0 fps (uq1, uq2, uqa, pc1) against 23.0-23.5, the slowest tenth 14.2-16.7 against 14.9,
