@@ -1252,3 +1252,19 @@ the frame is not held by the rendered size. Both wait 49-67 ms a frame for the c
 - Fork pass: vilocity's AMD mesh-record fix (Y and Z as written, at most 1) is what this tree already does (indirect.rs). zivyn's `VICTORY_PRELUDE_STAB` / `VICTORY_ECL_BATCH` (fewer state-prelude lists and ExecuteCommandLists calls) sit on their `VICTORY_PRELUDE_FOLD`, which this tree lacks: a lead for the card's list-boundary waits, not a patch. Upstream #3896 (particle light atlas unfolded) needs the folded wave form, which this tree does not have.
 - Ported #3894 by hand behind `VICTORY_VMEM_ALIGN4=1` (off; in the shader cache key only when on): scalar loads, scalar buffer loads and dword-or-wider vector buffer loads/stores clear their byte address's two low bits, as the console does in DWORD alignment mode. Shader tests: 306 pass with it on.
 - A/B, Series X, 4K FSR performance, no RT, back to back after a warm-up run (al1) that filled its shader cache: al0 (off) 16.0 rendered fps, >250 ms frames 40, 0 big artifacts; al2 (on) 12.6 rendered fps, >250 ms frames 86, 13 big artifacts (an old interior frame flashing in on the beach at 2:53-2:55). Worse on every count: left off.
+
+### 2026-11-30 11:19 EST: AMD's PC FSR 4 and frame generation on the Series S profile
+
+Series S already renders through FSR: the console's FSR 4 (`amd_fidelityfx_upscaler_xbox.dll`, translated), 1280x720 to 1920x1080, FFX's quality ratio. With `VICTORY_FSR_4K` set on Series S, the PC FidelityFX DLL now serves those calls (`run.rs`; no 4K frontend, no display-mode change), and the other presets write their mode and scale into the same render-size selection as Series X's (`fsr_4k::prepare_fsr_series_s`; performance 960x540, ultra 640x360). Frame generation follows the upscale as on Series X. The run now hands the FidelityFX folder it found in victory.toml on to frame generation (it read only `VICTORY_FIDELITYFX_DIR` and stayed off silently: sq1).
+
+Series S, no ray tracing, relay, back to back, recorded (rendered = game frames; shown = Afterburner, generated frames counted):
+
+| Run | Setting | Rendered fps | Shown fps | >250 ms | Big artifacts |
+|---|---|---|---|---|---|
+| ss0 | stock (console FSR) | 21.9 | 22.5 | 15 | 0 |
+| sq1 | PC FSR 4 quality, frame generation off (did not load), learned places on | 19.0 | 19.3 | 12 | - |
+| sq2 | PC FSR 4 quality + frame generation, learned places on | 18.2 | 35.7 | 14 | 1 (start-up) |
+| sp1 | PC FSR 4 performance + frame generation, learned places on | 19.5 | 38.8 | 21 | 1 (start-up) |
+| sq3 | PC FSR 4 quality + frame generation, learned places off | 22.8 | 45.0 | 16 | 2 (start-up; a one-frame lighting change at 3:23) |
+
+The learned places (`VICTORY_CARD_STEPS_LEARN`), which play-amd.ps1 turned on with frame generation for Series X's thrown-off meshes, cost about a fifth here as before (fk9/fk10) and no recording showed a thrown-off mesh without them: on with frame generation for Series X only now. Render size barely moves the rendered rate (quality 18.2, performance 19.5). Launcher.cmd preset 6 and the F1 menu offer FSR on Series S (to 1080p).

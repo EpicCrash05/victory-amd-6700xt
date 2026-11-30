@@ -58,10 +58,12 @@ $presets = @(
     @{ Name = 'Balanced: Series S, 1080p (FSR), ray tracing'; Fps = '~18 fps'; Console = 'series-s'; RayTracing = $true; Output = '1080p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false },
     @{ Name = 'Fast: Series X, 1440p, no ray tracing'; Fps = '~20 fps'; Console = 'series-x'; RayTracing = $false; Output = '1440p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false },
     @{ Name = 'Fastest: Series S, 1080p (FSR), no ray tracing'; Fps = '~25 fps'; Console = 'series-s'; RayTracing = $false; Output = '1080p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false },
-    @{ Name = 'FSR 4 + frame gen: Series X, 4K perf., no RT'; Fps = '~16 fps, ~30 shown'; Console = 'series-x'; RayTracing = $false; Output = '1440p'; RenderScale = 'default'; Fsr = 'performance'; FrameGen = $true }
+    @{ Name = 'FSR 4 + frame gen: Series X, 4K perf., no RT'; Fps = '~16 fps, ~30 shown'; Console = 'series-x'; RayTracing = $false; Output = '1440p'; RenderScale = 'default'; Fsr = 'performance'; FrameGen = $true },
+    @{ Name = 'FSR 4 + frame gen: Series S, quality, no RT'; Fps = '~23 fps, ~45 shown'; Console = 'series-s'; RayTracing = $false; Output = '1080p'; RenderScale = 'default'; Fsr = 'quality'; FrameGen = $true }
 )
 $fsrModes = @('off', 'quality', 'balanced', 'performance', 'ultra')
 $fsrNames = @{ off = "off (the game's own upscaler)"; quality = 'quality (2560x1440 inside, to 4K)'; balanced = 'balanced (2259x1270 inside, to 4K)'; performance = 'performance (1920x1080 inside, to 4K)'; ultra = 'ultra performance (1280x720 inside, to 4K)' }
+$fsrNamesS = @{ off = "off (the console's own FSR)"; quality = 'quality (1280x720 inside, to 1080p)'; balanced = 'balanced (1129x635 inside, to 1080p)'; performance = 'performance (960x540 inside, to 1080p)'; ultra = 'ultra performance (640x360 inside, to 1080p)' }
 $scales = @('default', '0.58', '0.75', '0.85', '1.0')
 
 function Show-Line([string]$n, [string]$label, [string]$value) {
@@ -91,17 +93,17 @@ function Show-Menu {
     Write-Host ''
     Write-Host '  Options (pick a number to change it)' -ForegroundColor White
     $x = $o.Console -eq 'series-x'
-    $fsrOn = $x -and $o.Fsr -ne 'off'
-    Show-Line '6' 'Console profile' $(if ($x) { 'Series X (title upscaler or FSR 4)' } else { 'Series S (FidelityFX / FSR)' })
-    Show-Line '7' 'Ray tracing' $(if ($o.RayTracing) { 'on' } else { 'off' })
-    Show-Line '8' 'Output resolution' $o.Output
+    $fsrOn = $o.Fsr -ne 'off'
+    Show-Line '7' 'Console profile' $(if ($x) { 'Series X (to 4K with FSR 4)' } else { 'Series S (FSR to 1080p)' })
+    Show-Line '8' 'Ray tracing' $(if ($o.RayTracing) { 'on' } else { 'off' })
+    Show-Line '9' 'Output resolution' $o.Output
     $scale = if (-not $x) { 'n/a (Series S keeps its own)' } elseif ($fsrOn) { 'n/a (the FSR mode sets it)' } elseif ($o.RenderScale -eq 'default') { 'default (2/3)' } else { $o.RenderScale }
-    Show-Line '9' 'Render scale' $scale
-    Show-Line '10' 'FSR 4 upscaling' $(if (-not $x) { 'n/a (Series X only)' } else { $fsrNames[$o.Fsr] })
-    Show-Line '11' 'Frame generation (AMD)' $(if (-not $fsrOn) { 'n/a (with FSR 4 only)' } elseif ($o.FrameGen) { 'on (about 2x the frames shown)' } else { 'off' })
-    Show-Line '12' 'FSR version' $(if (-not $fsrOn) { 'n/a (with FSR 4 only)' } elseif ($o.FsrVersion -eq '3.1') { 'FSR 3.1 (faster, softer)' } else { 'FSR 4 (default)' })
-    Show-Line '13' 'Relay (send work ahead)' $(if ($o.Relay) { 'on (faster)' } else { 'off' })
-    Show-Line '14' 'Rebuild VIctory first' $(if ($o.Build) { 'yes' } else { 'no' })
+    Show-Line '10' 'Render scale' $scale
+    Show-Line '11' 'FSR 4 upscaling (AMD PC)' $(if ($x) { $fsrNames[$o.Fsr] } else { $fsrNamesS[$o.Fsr] })
+    Show-Line '12' 'Frame generation (AMD)' $(if (-not $fsrOn) { 'n/a (with FSR 4 only)' } elseif ($o.FrameGen) { 'on (about 2x the frames shown)' } else { 'off' })
+    Show-Line '13' 'FSR version' $(if (-not $fsrOn) { 'n/a (with FSR 4 only)' } elseif ($o.FsrVersion -eq '3.1') { 'FSR 3.1 (faster, softer)' } else { 'FSR 4 (default)' })
+    Show-Line '14' 'Relay (send work ahead)' $(if ($o.Relay) { 'on (faster)' } else { 'off' })
+    Show-Line '15' 'Rebuild VIctory first' $(if ($o.Build) { 'yes' } else { 'no' })
     Write-Host ''
     Show-Line 'P' 'Prepare shaders + pipelines' 'after a new build or driver: no load-in freezes'
     Show-Line 'S' 'Show the settings used' ''
@@ -117,29 +119,27 @@ while (-not $start) {
     Show-Menu
     $pick = "$(Read-Host '  Choice')".Trim().ToUpperInvariant()
     if ($pick -eq '') { $start = $true }
-    elseif ($pick -match '^[1-5]$') {
+    elseif ($pick -match '^[1-6]$') {
         $p = $presets[[int]$pick - 1]
         foreach ($k in 'Console', 'RayTracing', 'Output', 'RenderScale', 'Fsr', 'FrameGen') { $o[$k] = $p[$k] }
     }
-    elseif ($pick -eq '6') { $o.Console = if ($o.Console -eq 'series-x') { 'series-s' } else { 'series-x' } }
-    elseif ($pick -eq '7') { $o.RayTracing = -not $o.RayTracing }
-    elseif ($pick -eq '8') { $o.Output = if ($o.Output -eq '1440p') { '1080p' } else { '1440p' } }
-    elseif ($pick -eq '9') {
+    elseif ($pick -eq '7') { $o.Console = if ($o.Console -eq 'series-x') { 'series-s' } else { 'series-x' } }
+    elseif ($pick -eq '8') { $o.RayTracing = -not $o.RayTracing }
+    elseif ($pick -eq '9') { $o.Output = if ($o.Output -eq '1440p') { '1080p' } else { '1440p' } }
+    elseif ($pick -eq '10') {
         if ($o.Console -eq 'series-x' -and $o.Fsr -eq 'off') {
             $i = [array]::IndexOf($scales, "$($o.RenderScale)")
             $o.RenderScale = $scales[($i + 1) % $scales.Count]
         }
     }
-    elseif ($pick -eq '10') {
-        if ($o.Console -eq 'series-x') {
-            $i = [array]::IndexOf($fsrModes, "$($o.Fsr)")
-            $o.Fsr = $fsrModes[($i + 1) % $fsrModes.Count]
-        }
+    elseif ($pick -eq '11') {
+        $i = [array]::IndexOf($fsrModes, "$($o.Fsr)")
+        $o.Fsr = $fsrModes[($i + 1) % $fsrModes.Count]
     }
-    elseif ($pick -eq '11') { if ($o.Console -eq 'series-x' -and $o.Fsr -ne 'off') { $o.FrameGen = -not $o.FrameGen } }
-    elseif ($pick -eq '12') { if ($o.Console -eq 'series-x' -and $o.Fsr -ne 'off') { $o.FsrVersion = if ($o.FsrVersion -eq '3.1') { '4' } else { '3.1' } } }
-    elseif ($pick -eq '13') { $o.Relay = -not $o.Relay }
-    elseif ($pick -eq '14') { $o.Build = -not $o.Build }
+    elseif ($pick -eq '12') { if ($o.Fsr -ne 'off') { $o.FrameGen = -not $o.FrameGen } }
+    elseif ($pick -eq '13') { if ($o.Fsr -ne 'off') { $o.FsrVersion = if ($o.FsrVersion -eq '3.1') { '4' } else { '3.1' } } }
+    elseif ($pick -eq '14') { $o.Relay = -not $o.Relay }
+    elseif ($pick -eq '15') { $o.Build = -not $o.Build }
     elseif ($pick -eq 'S') {
         & (Join-Path $PSScriptRoot 'play-amd.ps1') -Exe 'x' -Console $o.Console -Relay:$o.Relay -NoRayTracing:(-not $o.RayTracing) -More (Get-More) -ShowSettings
         Read-Host '  Enter to go back' | Out-Null
@@ -161,7 +161,7 @@ Save-SettingsFile
 $more = Get-More
 Clear-Host
 Write-Host ''
-$fsrText = if ($o.Console -eq 'series-x' -and $o.Fsr -ne 'off') { ", FSR $(if ($o.FsrVersion -eq '3.1') { '3.1' } else { '4' }) $($o.Fsr) to 4K$(if ($o.FrameGen) { ' + frame generation' })" } else { '' }
+$fsrText = if ($o.Fsr -ne 'off') { ", FSR $(if ($o.FsrVersion -eq '3.1') { '3.1' } else { '4' }) $($o.Fsr) to $(if ($o.Console -eq 'series-x') { '4K' } else { '1080p' })$(if ($o.FrameGen) { ' + frame generation' })" } else { '' }
 Write-Host ("  Starting: {0}, ray tracing {1}, {2}{3}{4}" -f $(if ($o.Console -eq 'series-x') { 'Series X' } else { 'Series S' }), $(if ($o.RayTracing) { 'on' } else { 'off' }), $o.Output, $(if ($more.VICTORY_RENDER_SCALE) { ", render scale $($more.VICTORY_RENDER_SCALE)" } else { '' }), $fsrText) -ForegroundColor White
 Write-Host ''
 & (Join-Path $PSScriptRoot 'start-amd.ps1') -Console $o.Console -NoRayTracing:(-not $o.RayTracing) -NoRelay:(-not $o.Relay) -Build:$o.Build -More $more

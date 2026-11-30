@@ -44,13 +44,13 @@ if ($saved.ContainsKey('VICTORY_MENU_OUTPUT') -or $saved.ContainsKey('VICTORY_ME
 $More.Remove('VICTORY_RENDER_SCALE')
 if ($Console -eq 'series-x' -and $scale -ne 'default') { $More.VICTORY_RENDER_SCALE = "$scale" }
 foreach ($k in $saved.Keys) { if ($k -notlike 'VICTORY_MENU_*') { $More[$k] = $saved[$k] } }
-# FSR 4 to 4K (VICTORY_FSR_4K: quality, balanced, performance or ultra; the F1 menu and Launcher.cmd pick it) is
-# Series X's only: on Series S it is dropped. Frame generation and the FSR version go with it. It needs AMD's
-# FidelityFX DLLs: the folder VICTORY_FIDELITYFX_DIR names, else victory.toml's fidelityfx_dir, else .\fidelityfx;
-# with no upscaler DLL there the game starts with its own upscaler, as said below.
+# AMD's PC FSR 4 (VICTORY_FSR_4K: quality, balanced, performance or ultra; the F1 menu and Launcher.cmd pick it):
+# on Series X to 4K in place of the game's own upscaler, on Series S to 1080p in place of the console's FSR.
+# Frame generation and the FSR version go with it. It needs AMD's FidelityFX DLLs: the folder
+# VICTORY_FIDELITYFX_DIR names, else victory.toml's fidelityfx_dir, else .\fidelityfx; with no upscaler DLL
+# there the game starts with its own upscaler, as said below.
 $fsr = "$($More.VICTORY_FSR_4K)".Trim().ToLowerInvariant()
-if ($fsr -in '', '0' -or $Console -ne 'series-x') {
-    if ($fsr -notin '', '0') { Write-Host "  FSR 4 upscaling is for the Series X profile: off on Series S." -ForegroundColor Yellow }
+if ($fsr -in '', '0') {
     foreach ($k in 'VICTORY_FSR_4K', 'VICTORY_FSR_FRAMEGEN', 'VICTORY_FSR_PROVIDER') { $More.Remove($k) }
 } else {
     $ffx = $env:VICTORY_FIDELITYFX_DIR

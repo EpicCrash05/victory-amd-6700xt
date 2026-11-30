@@ -68,10 +68,11 @@ const ITEMS: &[Item] = &[
     // Series X only (hidden on Series S, which keeps its own size).
     Item { var: SCALE, label: "SERIES X RENDER SCALE", values: &[("default", "2/3 (DEFAULT)"), ("0.58", "0.58 (FASTEST)"), ("0.75", "0.75"), ("0.85", "0.85"), ("1.0", "1.0 (NATIVE)")], live: false,
         about: ["THE SIZE THE GAME DRAWS AT, OF THE OUTPUT.", "SMALLER IS FASTER AND SOFTER.", ""] },
-    // AMD FidelityFX in place of the title's upscaler (Series X only; the DLLs' folder: VICTORY_FIDELITYFX_DIR or
-    // victory.toml's fidelityfx_dir, which scripts\start-amd.ps1 checks). The mode sets the size the game draws at.
-    Item { var: FSR, label: "FSR 4 UPSCALING (TO 4K)", values: &[("", "OFF (GAMES OWN)"), ("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultra", "ULTRA PERFORMANCE")], live: false,
-        about: ["AMD FSR 4 IN PLACE OF THE GAMES OWN UPSCALER, TO 4K.", "QUALITY 2560X1440 INSIDE, PERFORMANCE 1920X1080,", "ULTRA 1280X720. THE RENDER SCALE IS FSRS WHILE ON."] },
+    // AMD's PC FidelityFX in place of the title's upscaler (the DLLs' folder: VICTORY_FIDELITYFX_DIR or
+    // victory.toml's fidelityfx_dir, which scripts\start-amd.ps1 checks). The mode sets the size the game draws at:
+    // Series X to 4K, Series S to 1080p.
+    Item { var: FSR, label: "FSR 4 UPSCALING (AMD PC)", values: &[("", "OFF (GAMES OWN)"), ("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultra", "ULTRA PERFORMANCE")], live: false,
+        about: ["AMD FSR 4 IN PLACE OF THE GAMES OWN UPSCALER. SERIES X", "TO 4K (QUALITY 2560X1440 INSIDE), SERIES S TO 1080P", "(QUALITY 1280X720). PERFORMANCE HALVES EACH SIDE."] },
     // Shown with FSR on only.
     Item { var: FRAMEGEN, label: "FRAME GENERATION (AMD)", values: &[("", "OFF"), ("1", "ON (2X SHOWN)")], live: false,
         about: ["AMD FRAME GENERATION: A MADE FRAME BETWEEN EACH TWO", "THE GAME DRAWS. ABOUT TWICE THE FRAMES SHOWN, THE", "SAME GAME FRAME RATE AND INPUT DELAY."] },
@@ -317,14 +318,13 @@ impl Menu {
         ITEMS.iter().position(|i| i.var == var).map_or("", |i| self.values[i].as_str())
     }
 
-    /// Row `row` is left out: the Series X render scale and FSR on Series S, the render scale while FSR
-    /// sets the size, and frame generation and the FSR version while FSR is off.
+    /// Row `row` is left out: the Series X render scale on Series S and while FSR sets the size, and
+    /// frame generation and the FSR version while FSR is off.
     fn hidden(&self, row: usize) -> bool {
         let series_s = self.value(CONSOLE) == "series-s";
-        let fsr = !series_s && !matches!(self.value(FSR), "" | "0");
+        let fsr = !matches!(self.value(FSR), "" | "0");
         ITEMS.get(row).is_some_and(|i| match i.var {
             SCALE => series_s || fsr,
-            FSR => series_s,
             FRAMEGEN | FSR_VERSION => !fsr,
             _ => false,
         })
@@ -622,8 +622,7 @@ mod tests {
         "series-s".clone_into(&mut menu.values[console]);
         assert!(!menu.rows().contains(&scale));
         menu.at = scale - 1;
-        // (the FSR lines after it are Series X's too)
-        assert_eq!(menu.step(1), at("VICTORY_MENU_RELAY"));
+        assert_eq!(menu.step(1), scale + 1);
     }
 
     #[test]
@@ -640,10 +639,13 @@ mod tests {
         let rows = menu.rows();
         assert!(rows.contains(&framegen) && rows.contains(&version));
         assert!(!rows.contains(&scale));
-        // Series S: none of them.
+        // Series S: FSR and its lines too (to 1080p), never the Series X render scale.
         "series-s".clone_into(&mut menu.values[console]);
         let rows = menu.rows();
-        assert!(!rows.contains(&fsr) && !rows.contains(&framegen) && !rows.contains(&version) && !rows.contains(&scale));
+        assert!(rows.contains(&fsr) && rows.contains(&framegen) && rows.contains(&version) && !rows.contains(&scale));
+        "".clone_into(&mut menu.values[fsr]);
+        let rows = menu.rows();
+        assert!(rows.contains(&fsr) && !rows.contains(&framegen) && !rows.contains(&scale));
     }
 
     #[test]

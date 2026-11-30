@@ -77,8 +77,15 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-30 (last updated 10:22 US Eastern)
+### 2026-11-30 (last updated 11:19 US Eastern)
 
+- **FSR 4 and frame generation on Series S.** The Series S profile already
+  renders through FSR (the console's, 1280x720 to 1080p); AMD's PC FSR 4 now
+  serves it when an FSR mode is picked, with frame generation after it.
+  Series S without ray tracing, FSR 4 quality + frame generation: **22.8 fps
+  rendered, 45.0 shown**, against 21.9 / 22.5 for the stock profile in the same
+  session; stable, recorded. Performance (960x540) and the other modes work
+  too. Launcher.cmd preset 6 and the F1 menu offer it.
 - **FSR 4 and frame generation in the launcher and the F1 menu.**
   `Launcher.cmd` has a new preset (FSR 4 performance to 4K with AMD frame
   generation, Series X without ray tracing) and three options: the FSR 4 mode

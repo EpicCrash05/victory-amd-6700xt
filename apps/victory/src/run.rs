@@ -69,10 +69,17 @@ pub fn run(
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let image = if let Some(preset) = fsr {
-        anyhow::ensure!(matches!(console, Console::SeriesX), "FSR 4K requires Series X mode");
-        fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;
+        // Series X: the stock 4K frontend, its renderer switched to FSR. Series S already renders
+        // through FSR (the console's FSR 4, to 1080p): the PC build serves it, at the preset's scale
+        // of the 1080p output (quality is the console's own 1280x720).
+        let series_x = matches!(console, Console::SeriesX);
+        if series_x {
+            fsr_4k::prepare_fsr_4k(&mut prepared, preset)?;
+        } else {
+            fsr_4k::prepare_fsr_series_s(&mut prepared, preset)?;
+        }
         let dir = cfg.fidelityfx_dir.as_deref().context(
-            "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+            "FSR requires amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
         )?;
         // Select the provider before the first lookup builds the import registry.
         victory_hle::modules::fidelityfx::use_host_dir(dir)
@@ -80,8 +87,19 @@ pub fn run(
             .with_context(|| format!("loading the PC FSR upscaler from {}", dir.display()))?;
         // SAFETY: Windows supports setting the environment across threads.
         // No title code has run or queried DXGI yet.
-        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
-        let cache = cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?;
+        if series_x {
+            unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
+        }
+        // Frame generation (`victory_gpu::fsr_fg`) loads its DLL from the same folder, found
+        // here in victory.toml when the variable is not set.
+        if std::env::var_os("VICTORY_FIDELITYFX_DIR").is_none() {
+            unsafe { std::env::set_var("VICTORY_FIDELITYFX_DIR", dir) };
+        }
+        let cache = if series_x {
+            cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))?
+        } else {
+            cfg.cache_subdir(&format!("images/fsr-{}-series-s", preset.name()))?
+        };
         victory_loader::load(&prepared, &cache)?
     } else {
         victory_loader::load(&prepared, &images)?
