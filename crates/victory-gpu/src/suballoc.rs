@@ -79,6 +79,16 @@ fn card_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_POOL_CARD").is_some_and(|v| v == "1"))
 }
 
+/// Whether card sides are placed with a guard of zeros after them
+/// (`VICTORY_BUFFER_POOL_GUARD=1`; off): a slot twice their size, never
+/// used again. If what showed noise on placed card sides was shaders
+/// reading past their view into the next slot, this keeps them reading
+/// zeros there.
+fn card_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_POOL_GUARD").is_some_and(|v| v == "1"))
+}
+
 /// A slot of a heap a placed buffer holds: back to its class when dropped.
 /// Drop it through [`crate::host::retire`] only.
 pub(crate) struct Slot {
@@ -90,6 +100,10 @@ pub(crate) struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
+        // (A guarded card side's slot is not used again: its zeros stay.)
+        if self.kind == Kind::Card && card_guard() {
+            return;
+        }
         POOLS[self.kind as usize][self.class as usize]
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -111,16 +125,20 @@ pub(crate) struct Placed {
 /// the biggest slot, the pool is off, or making it failed (the caller makes
 /// a committed one).
 pub(crate) fn buffer(kind: Kind, size: u64) -> Option<Placed> {
-    if !on() || kind == Kind::Card && !card_on() {
+    let guarded = kind == Kind::Card && card_guard();
+    if !on() || kind == Kind::Card && !card_on() && !guarded {
         return None;
     }
-    let class = CLASSES.iter().position(|&c| size <= c)?;
+    // A guarded card side takes a slot of twice its bytes: what lies after
+    // it is zero (slots of card sides are never used again), as nothing of
+    // the title's lay after a committed buffer.
+    let class = CLASSES.iter().position(|&c| if guarded { size * 2 <= c } else { size <= c })?;
     let host = crate::host::host()?;
     let device = &host.device;
     let started = std::time::Instant::now();
     let mut pool = POOLS[kind as usize][class].lock().unwrap_or_else(|e| e.into_inner());
     let per = (CHUNK / CLASSES[class]) as u32;
-    let (heap, index, reused) = match pool.free.pop() {
+    let (heap, index, reused) = match if guarded { None } else { pool.free.pop() } {
         Some((heap, index)) => (heap, index, true),
         None => {
             if pool.fresh == 0 {

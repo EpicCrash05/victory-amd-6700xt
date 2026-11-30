@@ -2217,6 +2217,22 @@ pub(crate) fn let_go_idle() {
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
     };
+    // A look with a limit that let nothing go is not made again for 10 s,
+    // unless what is to go grows by a quarter (`VICTORY_TEXTURE_SWEEP_BACKOFF=0`:
+    // every second, as before): it walks every texture, ~23 ms of the
+    // submitting thread in run sw1, a third of the looks over 5 ms (after
+    // MahanYTT/VIctory-MA 6d2e7f98's back-off of the empty by-age scans).
+    static EMPTY: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+    static BACKOFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let backoff = *BACKOFF.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP_BACKOFF").is_none_or(|v| v != "0"));
+    let now = crate::host::now_ms();
+    if backoff && most != u64::MAX {
+        let (at, was) = (EMPTY[0].load(Relaxed), EMPTY[1].load(Relaxed));
+        if at != 0 && now < at + 10_000 && most <= was / 4 * 5 {
+            BACKED_OFF.fetch_add(1, Relaxed);
+            return;
+        }
+    }
     // For the trail (`crate::host::trail`): how many went, their bytes,
     // and the first one.
     let (mut went, mut bytes, mut first) = (0u64, 0u64, None);
@@ -2301,6 +2317,14 @@ pub(crate) fn let_go_idle() {
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
+    if most != u64::MAX {
+        if went == 0 {
+            EMPTY[0].store(now.max(1), Relaxed);
+            EMPTY[1].store(most, Relaxed);
+        } else {
+            EMPTY[0].store(0, Relaxed);
+        }
+    }
     if went > 0 {
         crate::host::trail(|| {
             format!(
@@ -2311,6 +2335,10 @@ pub(crate) fn let_go_idle() {
         });
     }
 }
+
+/// Looks of [`let_go_idle`] left out since the start (its back-off).
+#[cfg(windows)]
+pub(crate) static BACKED_OFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Since the start: looks of [`let_go_idle`], their microseconds, and the
 /// longest one's.

@@ -580,6 +580,7 @@ fn sweep() {
     {
         return;
     }
+    let began = std::time::Instant::now();
     #[cfg(feature = "diagnostics")]
     crate::book::check();
     crate::residency::refresh();
@@ -588,10 +589,28 @@ fn sweep() {
     }
     crate::pool::room(host().and_then(|h| h.video_memory()));
     crate::pipeline::trim_library();
-    crate::shadow::let_go_idle();
-    crate::texture::let_go_idle();
-    crate::resource::let_go_idle();
+    let parts = [
+        crate::shadow::let_go_idle as fn(),
+        crate::texture::let_go_idle,
+        crate::resource::let_go_idle,
+    ];
+    let mut at = began.elapsed();
+    for (i, part) in parts.iter().enumerate() {
+        part();
+        let now = began.elapsed();
+        SWEEP_US[3 + i].fetch_add((now - at).as_micros() as u64, Ordering::Relaxed);
+        at = now;
+    }
+    let us = began.elapsed().as_micros() as u64;
+    SWEEP_US[0].fetch_add(1, Ordering::Relaxed);
+    SWEEP_US[1].fetch_add(us, Ordering::Relaxed);
+    SWEEP_US[2].fetch_max(us, Ordering::Relaxed);
 }
+
+/// Sweeps since the last frame-rate line, their microseconds, the longest,
+/// and the microseconds of their three let-go passes (copies, textures'
+/// staging, host textures).
+static SWEEP_US: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// The number of the newest submission begun, and of the newest of which all
 /// before it have finished too.
@@ -10573,6 +10592,20 @@ impl Meter {
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);
+            {
+                let [n, us, most, a, b, c] = [0, 1, 2, 3, 4, 5].map(|i| SWEEP_US[i].swap(0, Ordering::Relaxed));
+                if n > 0 {
+                    tracing::info!(
+                        "sweeps on the submitting thread since the last line: {n}, {:.1} ms, the longest {:.1} ms (copies {:.1}, staging {:.1}, host textures {:.1}); host-texture looks backed off since the start {}",
+                        us as f64 / 1000.0,
+                        most as f64 / 1000.0,
+                        a as f64 / 1000.0,
+                        b as f64 / 1000.0,
+                        c as f64 / 1000.0,
+                        crate::resource::BACKED_OFF.load(Ordering::Relaxed)
+                    );
+                }
+            }
             rec::line(frames);
             stages::line(frames);
             early::line(frames);
