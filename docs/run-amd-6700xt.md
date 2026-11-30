@@ -1040,3 +1040,17 @@ after loading in):
 - Reported by the user: in the interview scene the eyes' reflections are wrong (her glasses show a bright cloudy sky
   indoors): reflection probes or the stand-ins (`ambient.rs`, `lightprobe.rs`) are the first suspects. Not looked
   into yet. The intro and the boat scene after the interview are the checkpoints for picture faults.
+
+## 2026-11-29 night: the texture queue in the plane cutscene; a let-go copy not looked at again (runs fq1, fs1, fr1, fr0)
+
+- The cutscene that starts at the plane (before the first chapter title, the user's pick) floods the texture pass:
+  up to 22,000-37,000 slots queued, 9,000-14,500 due, 4,000-10,000 waiting for their memory. The ones looked at
+  before went first, so the shot on screen waited (the mountain, the coast late by 1-2 s).
+- `VICTORY_QUEUE_FRESH_FIRST=1` (after 101Leafy/victory-leafy 3e0124ef; off): slots never looked at first, retries
+  at most a quarter of the pass. Series X with ray tracing (fq1): 9.7 fps against 9.2, the mountain sooner. Series S
+  with ray tracing, back to back on one build: 17.1 fps with it (fr1), 18.1 without (fr0); frames over 250 ms 7
+  against 2. Off by default.
+- trustno1-coder/VIctory-NVIDIA #3531 (a copy let go is not looked at again by later looks until it is used anew),
+  now always: Series S without ray tracing (fs1, with fresh-first) 24.5 fps against 24.9 (gs3), frames over 250 ms
+  3 against 14, the worst 0.33 s against 3.1 s; Series S with ray tracing (fr0) 18.1 fps, the slowest tenth 13.0,
+  the worst frame 0.44 s. Pictures clean at the boat scene.

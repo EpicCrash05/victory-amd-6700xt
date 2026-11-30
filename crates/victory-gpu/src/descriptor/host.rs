@@ -999,6 +999,18 @@ struct Waiting {
     away: u64,
 }
 
+/// Whether the texture pass serves slots never looked at before those
+/// looked at already whose memory was not there (`VICTORY_QUEUE_FRESH_FIRST=1`;
+/// off: the looked-at ones first, as before). In the plane cutscene before
+/// the first chapter title 9,000-14,500 slots were due and 4,000-10,000
+/// waited for their memory: served first, those retries took the pass while
+/// the shot on screen waited (the mountain, the coast late by 1-2 s). After
+/// 101Leafy/victory-leafy 3e0124ef (VICTORY_QUEUE_FRESH_FIRST).
+fn fresh_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_FRESH_FIRST").is_some_and(|v| v == "1"))
+}
+
 /// The queue of title slots whose texture view waits to be brought up to
 /// date for shaders that pick textures by index: which are due, and in
 /// which order (no host heap needed, so it is tested without one).
@@ -1122,8 +1134,30 @@ impl TextureQueue {
         due
     }
 
-    /// Order only the entries that fit in this pass.
-    fn in_order([mut again, mut fresh]: Due, max: usize) -> Vec<(u32, u64)> {
+    /// Order only the entries that fit in this pass. With
+    /// [`fresh_first`], slots never looked at go first and those looked at
+    /// before (their memory was not there) take at most a quarter of the
+    /// pass while fresh ones wait.
+    fn in_order([mut again, fresh]: Due, max: usize) -> Vec<(u32, u64)> {
+        if !fresh_first() || fresh.is_empty() || max == 0 {
+            return Self::in_order_plain([again, fresh], max);
+        }
+        let cap = (max / 4).min(again.len());
+        if again.len() > cap {
+            let newest_first = |a: &(u32, u64), b: &(u32, u64)| b.1.cmp(&a.1);
+            if cap > 0 {
+                again.select_nth_unstable_by(cap, newest_first);
+            }
+            again.truncate(cap);
+        }
+        let room = max - again.len();
+        let mut ordered = Self::in_order_plain([Vec::new(), fresh], room);
+        let fresh_taken = ordered.len();
+        ordered.extend(Self::in_order_plain([again, Vec::new()], max - fresh_taken));
+        ordered
+    }
+
+    fn in_order_plain([mut again, mut fresh]: Due, max: usize) -> Vec<(u32, u64)> {
         let newest_first = |a: &(u32, u64), b: &(u32, u64)| b.1.cmp(&a.1);
         if max == 0 {
             return Vec::new();
