@@ -1012,6 +1012,9 @@ fn made_buffer(device: &ID3D12Device5, size: u64, state: D3D12_RESOURCE_STATES) 
             .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut out)
             .ok()?;
     }
+    if let (Some(b), Ok(d)) = (&out, device.cast::<ID3D12Device>()) {
+        crate::host::residency_high(&d, b);
+    }
     out
 }
 

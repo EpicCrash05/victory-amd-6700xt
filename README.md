@@ -80,6 +80,26 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-11-30 (last updated 03:42 US Eastern)
+
+- **AMD frame generation on the 4K FSR profile.** New `VICTORY_FSR_FRAMEGEN=1`
+  (with `-Fsr4K` / `VICTORY_FSR_4K` and AMD's FidelityFX SDK 2.4.0 folder):
+  AMD's FSR frame generation makes a picture between every two the game
+  renders. The game renders at the same rate as without it (15.8 against 15.9
+  fps, FSR 4 performance, Series X without ray tracing) and the screen shows
+  about twice as many (29.9 against 16.2). Stable in eight four-minute runs.
+  A new `ultra` FSR setting (1280x720 to 4K) is there too. With frame
+  generation the launcher turns on the fix for one-frame mesh glitches, which
+  generation would otherwise show twice.
+- **Faster FSR 4 for RX 6000, built from source.** The community shader
+  overrides (zgauthier2000/fsr4-shader-performance-overrides) were built here
+  from their scripts into AMD's own DLL; on this card they measured level with
+  AMD's FSR 4.1.2 (16.5 against 16.2 fps).
+- Tried and left off (details in the run notes): the relay's capture of
+  changed pieces (from VIctory-NVIDIA #3446), title memory in place, high
+  residency priority, a texture detail floor, a finer window grid, skipping
+  copy-back of write-combined memory, FSR 3.1 instead of 4.
+
 ### 2026-11-29 (last updated 22:38 US Eastern)
 
 - **Texture loading in busy cutscenes.** A copy the sweep has let go is no

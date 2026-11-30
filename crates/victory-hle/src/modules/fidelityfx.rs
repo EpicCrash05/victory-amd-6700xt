@@ -364,7 +364,10 @@ fn fsr_3_1_patch(name: &str) -> Option<u32> {
 /// 4.1.2 where there is one, otherwise the newest FSR 3.1 (which runs on any
 /// D3D12 card; AMD offers 4 on few). With neither, what was offered is said.
 fn choose(offered: Vec<(u64, String)>) -> Result<(u64, String), String> {
-    if let Some(at) = offered.iter().position(|(_, name)| is_fsr_4_1_2(name)) {
+    // `VICTORY_FSR_PROVIDER=3`: FSR 3.1 even where 4.1.2 is offered (analytic: far cheaper on cards without FSR 4's
+    // own INT8/FP8 hardware, a softer picture).
+    let want_3 = std::env::var("VICTORY_FSR_PROVIDER").is_ok_and(|v| v.trim() == "3");
+    if !want_3 && let Some(at) = offered.iter().position(|(_, name)| is_fsr_4_1_2(name)) {
         return Ok(offered.into_iter().nth(at).unwrap());
     }
     let newest = offered
@@ -735,6 +738,34 @@ fn record_dispatch(
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
     if code == OK {
         victory_gpu::external::output_written(output);
+        // (`VICTORY_FSR_FRAMEGEN=1`: the frame's depth, motion vectors and camera to AMD's frame generation, on the
+        // same list, right after the upscale.)
+        if victory_gpu::fsr_fg::on() {
+            let resource = |r: &Resource| victory_gpu::fsr_fg::Resource {
+                resource: r.resource,
+                description: r.description,
+                state: r.state,
+            };
+            let f = |i: usize| f32::from_bits(dispatch.settings[i]);
+            victory_gpu::fsr_fg::prepare(
+                list.commands(),
+                &victory_gpu::fsr_fg::Frame {
+                    depth: resource(&dispatch.resources[1]),
+                    motion: resource(&dispatch.resources[2]),
+                    render: dispatch.render_size,
+                    max_render: ctx.creation.description.max_render,
+                    jitter: dispatch.jitter,
+                    motion_scale: dispatch.motion_scale,
+                    frame_ms: f(2),
+                    reset: dispatch.settings[4] & 0xff != 0,
+                    near: f(5),
+                    far: f(6),
+                    fov: f(7),
+                    meters: f(8),
+                    upscale_flags: ctx.creation.description.flags,
+                },
+            );
+        }
         ctx.first_dispatch.call_once(|| {
             tracing::info!(render = ?dispatch.render_size, output = ?output_size, ?backing_extents,
                 jitter = ?dispatch.jitter, motion_vector_scale = ?dispatch.motion_scale,

@@ -866,3 +866,63 @@ ReBAR is on on this PC. Baseline: run 156, 13.6 fps (the layer's line, last 20 r
   now always: Series S without ray tracing (fs1, with fresh-first) 24.5 fps against 24.9 (gs3), frames over 250 ms
   3 against 14, the worst 0.33 s against 3.1 s; Series S with ray tracing (fr0) 18.1 fps, the slowest tenth 13.0,
   the worst frame 0.44 s. Pictures clean at the boat scene.
+
+## 2026-11-30: FSR 4 on the 4K profile, a faster FSR 4 built from source, and other Xbox Series layers (runs fo1, fp1, fp2)
+
+- The title's FidelityFX calls are served by AMD's PC upscaler from `VICTORY_FIDELITYFX_DIR` with
+  `VICTORY_FSR_4K` (`-Fsr4K`; Series X, 3840x2160 output). With AMD's FSR 4.1.2 (FidelityFX SDK 2.4.0, 4.1.2.4555),
+  performance mode (1920x1080 rendered), no ray tracing (fo1): 16.2 fps, the slowest tenth 10.6, the card at 189 W
+  (the most any run drew); the picture loses the dithered look of the 1440p presets.
+- zgauthier2000/fsr4-shader-performance-overrides (faster FSR 4 shaders for RX 6000/7000, built into AMD's DLL): built
+  here from its source, nothing prebuilt. AMD's 4.1.1.2740 DLL (the patcher's input, SHA-256 d0dcccc7...) is the one
+  BeamNG.drive ships; its 522 FSR 4 shaders extracted (`dll/extract_shaders.py`), 198 rewritten with the RX 6000 options
+  of its releases (`DOT4=swap POSORDER=driver PREPASS=hybrid PQ_ORDER=driver INTCONV=direct`) by a Windows copy of
+  `windows/dxil/build_dxil_overrides.sh` (the Windows SDK's dxc.exe and dxcompiler.dll; `dxilasm` rewritten in Rust,
+  `I:\Claude\fsr4\dxilasm`), then `patch_upscaler_dll.py --any-gpu --name 4.1.2-exact-r2-build`
+  (`I:\Claude\fsr4\patched`). The layer takes it as 4.1.2. fp1 (first run, its shaders compiled by the driver as they
+  came): 14.7 fps against fo1's 16.2. fp2 repeats it with the driver's cache warm.
+- Other Xbox Series layers (GitHub search, 2026-11-30): kylepelham/El1xr (a VIctory derivative, GPL-3.0, ~24 fps at
+  1440p on an RTX 5090) fixed two flickers we see in the interview: `VICTORY_TABLE_NULL_ONCE` (a descriptor table
+  emptied a texture's slot each time its prepare work was pruned: the background dark for one frame) and
+  `VICTORY_AMBIENT_ONCE_SUB` (its ambient stand-in's feedback strobed indoor light every two frames). Neither base
+  mode (`VICTORY_TABLE_DEFER`, `VICTORY_AMBIENT_ONCE`) is in this tree; our own stand-in (`VICTORY_AMBIENT=0.8`) is the
+  next suspect for the interview (a run with `-NoAmbient`). voidopcode/vilocity (no license: ideas only) runs AMD's
+  FSR frame generation from the PC upscale (`ffxCreateContextDescFrameGenerationSwapChainForHwndDX12`, the prepare
+  pass after each upscale with its depth, motion vectors and camera), as AMD's integration guide does; the title
+  never asks for it. Also: zortos293/XSEmu, sammwyy/xvalkyrie (Durango/Scarlett shader translator to HLSL),
+  XPortPC, TomBox, AnyXboxX. AnyPS5's forks are same-day copies; its ARM port aside, nothing for this.
+
+## 2026-11-30 night: AMD frame generation on the 4K FSR profile (runs fg1, fg2, fu1-fu4, fp3)
+
+Rendered fps below is the game's frames our presenter presented (scratchpad `pacing.py`); displayed fps is
+Afterburner's, which counts frame generation's frames too. Gains are judged on rendered fps.
+
+- New `VICTORY_FSR_FRAMEGEN=1` (`crates/victory-gpu/src/fsr_fg.rs`, off): AMD's FSR frame generation
+  (`amd_fidelityfx_framegeneration_dx12.dll` in `VICTORY_FIDELITYFX_DIR`, SDK 2.4.0): the presenter's swap chain is
+  the SDK's (`ffxCreateContextDescFrameGenerationSwapChainForHwndDX12`), and after each title upscale
+  (`victory-hle`'s `fidelityfx`) the frame is configured and its prepare pass recorded on the same list with the
+  upscale's depth, motion vectors, jitter and camera; presents with no upscale (menus) have it off. Layouts checked
+  against the SDK headers in a test. A lock keeps the prepare (title thread) and `Present` (ours, which runs the
+  generation) apart, as AMD's thread-safety rules ask: without it the card faulted 51 s in (fg1).
+- fg2 (FSR 4.1.2 performance, Series X, no ray tracing): rendered 15.8 fps (15.9 without, fo1), displayed 29.9
+  (16.2), stable 4 minutes; in play as clean as without (one-frame flicker 258 against 256; two big ones, both at the
+  start-up screens).
+- New `VICTORY_FSR_4K=ultra` (FFX's ultra performance, 1280x720 to 4K). fu1: rendered 19.7, displayed 37.2, but the
+  user saw artifacts: 34 big, 698 small. Frame generation had the HDR flag on (the upscaler's colour input is HDR,
+  0x29), but our back buffer is 8-bit SDR: the flag now only for a float swap chain (fu2: 63 big, 683; so not that).
+- The big ones are the relay's exploding meshes (a character blown into slabs for a frame), which frame generation
+  then shows twice. Card steps' learned pages fix those with ray tracing on; `play-amd.ps1` turns them off without
+  it. fu3 (ultra, frame generation, `VICTORY_CARD_STEPS_LEARN=1`): 1 big (the start-up flash), 351 small; rendered
+  13.8 fps (against 17.0 in fu2, partly the evening's drift).
+- New `VICTORY_SKIP_WC_BACK=1` (off; after El1xr's, written anew in `wc.rs`): declared ranges over 1 MiB lying wholly
+  in write-combined title memory stay on the card. fu4 (fu3 + it): rendered 15.3, but 21 big again: what is left
+  there is uploaded over from stale title memory later. Left off.
+- Against drift (the PC slows over a night of runs): fg3 repeats fg2 two hours later, 13.5 fps rendered against 15.8.
+  So the learned places cost about 8% (fp3, performance with them, 12.4), not the 22% the plain comparison says.
+  Performance mode without them had one big frame only (fg3: the start-up flash); the thrown-off meshes are an ultra
+  performance matter. `play-amd.ps1` now turns the learned places on with `VICTORY_FSR_FRAMEGEN=1`.
+- New `VICTORY_FSR_PROVIDER=3` (off): FSR 3.1 (3.1.6 in SDK 2.4.0) where FSR 4.1.2 is offered. f31: rendered 14.4
+  against fg3's 13.5 (FSR 4 costs ~4-5 ms a frame at 4K on this card), but 17 big frames against 1. FSR 4 stays.
+- A bug of mine found by the sampler tests before the push: the `VICTORY_MIN_LOD` floor (default 0) raised
+  negative minimum levels of detail to 0 with the switch off. Runs from rp1 to f31 had that; fixed for fp4 on.
+- On `hardware-rt` the same frame generation is ported (run hg1); the relay capture of `main` is not.

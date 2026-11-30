@@ -10776,6 +10776,7 @@ impl Meter {
                 }
                 crate::wc::log(wc_sample);
                 pacing_line();
+                crate::fsr_fg::line();
                 tracing::info!(
                     "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
                      {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
@@ -11165,7 +11166,10 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let mut showing = crate::timeline::span("the host's Present");
+            crate::fsr_fg::presenting();
+            let fg = crate::fsr_fg::present_guard();
             let status = p.swap_chain.Present(0, DXGI_PRESENT(0));
+            drop(fg);
             showing.next("the frame meter");
             if status == windows::Win32::Foundation::S_OK {
                 p.panel.frame(p.meter.line_due());
@@ -11207,9 +11211,11 @@ impl Host {
                 SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 ..Default::default()
             };
-            let swap_chain = factory
-                .CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?
-                .cast::<IDXGISwapChain3>()?;
+            // (`VICTORY_FSR_FRAMEGEN=1`: AMD's frame generation swap chain, when its DLL is there.)
+            let swap_chain = match crate::fsr_fg::swap_chain_for_hwnd(&factory, &self.queue, hwnd, &desc) {
+                Some(chain) => chain,
+                None => factory.CreateSwapChainForHwnd(&self.queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?,
+            };
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
@@ -11550,6 +11556,11 @@ impl Host {
             crate::book::made(b, || "an unordered access buffer".into());
         }
         let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident(&self.device, b))).and_then(|()| mapped_at(&self.device, site));
+        if made.is_ok()
+            && let Some(b) = &buffer
+        {
+            residency_high(&self.device, b);
+        }
         match made {
             Ok(()) => buffer,
             Err(e) => {
@@ -12702,3 +12713,31 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
     }
 }
 
+/// Whether our buffers in the card's memory (host copies' card sides, the
+/// compare's hashes; on `hardware-rt` the mirror's structures) are given
+/// high residency priority (`VICTORY_RESIDENCY_HIGH=1`; off: the default,
+/// normal). Over its budget Windows demotes heaps to the PC's memory, lowest
+/// priority first, and freezes the process now and then; with ours at the
+/// default it may demote what shaders read every frame as soon as textures
+/// sampled now and then. (After the D3D12 residency documentation and
+/// NVIDIA's "Advanced API Performance: Memory and Resources".)
+pub(crate) fn residency_high_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RESIDENCY_HIGH").is_some_and(|v| v == "1"))
+}
+
+/// [`residency_high_on`] for one resource or heap of ours.
+pub(crate) fn residency_high(device: &ID3D12Device, object: &impl windows::core::Interface) {
+    if !residency_high_on() {
+        return;
+    }
+    static SET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (Ok(device1), Ok(pageable)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        return;
+    };
+    // SAFETY: a live object of ours on this device.
+    let set = unsafe { device1.SetResidencyPriority(1, &Some(pageable), &D3D12_RESIDENCY_PRIORITY_HIGH) };
+    if set.is_ok() && SET.fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::info!("our buffers in the card's memory get high residency priority (VICTORY_RESIDENCY_HIGH=1)");
+    }
+}
