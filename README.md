@@ -80,7 +80,14 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 22:03 US Eastern)
+### 2026-11-29 (last updated 22:38 US Eastern)
+
+- **Texture loading in busy cutscenes.** A copy the sweep has let go is no
+  longer looked at again until it is used anew (from VIctory-NVIDIA #3531).
+  On Series S, the longest hitches dropped from up to 3.1 s to ~0.4 s, at the
+  same fps. An option to load never-seen textures first
+  (`VICTORY_QUEUE_FRESH_FIRST=1`) brought the plane cutscene's scenery in
+  sooner but cost 1 fps on Series S with ray tracing, so it is off.
 
 - **Ports from a survey of the other forks.** The 1,030 active forks of
   Marvisak/VIctory and the VIctory repos search finds were read commit by
