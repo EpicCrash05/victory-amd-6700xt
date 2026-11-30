@@ -50,10 +50,10 @@ All eight runs below: the same 4-minute cutscene, relay on, shaders and pipeline
 
 | Preset (`Launcher.cmd`) | `main` | `hardware-rt` | Notes |
 |---|---|---|---|
-| Series X, 1440p, ray tracing | **10.4 fps** | 9.9 fps | 160 lists in the air with card steps learning (was 64, ~9 fps) |
-| Series S, 1080p (FidelityFX), ray tracing | **18.3 fps** | 18.4 fps | |
+| Series X, 1440p, ray tracing | **10.2-11.5 fps** | 9.9 fps | the submitting thread on a core of its own (`VICTORY_LANE_CORE`, runs xl1, xc1); 160 lists in the air with card steps learning |
+| Series S, 1080p (FidelityFX), ray tracing | 18.3 fps | **19.9 fps** | `hardware-rt` run rpf2: no frame over 0.35 s |
 | Series X, 1440p, no ray tracing | **18.5 fps** | 16.7 fps | |
-| Series S, 1080p (FidelityFX), no ray tracing | **23.0 fps** | 22.4 fps | the card is the limit (99 % busy) |
+| Series S, 1080p (FidelityFX), no ray tracing | **25.1 fps** | 22.4 fps | the card is the limit (99 % busy); run cp1: the slowest tenth 19.2 fps, no frame over 0.35 s |
 
 ![Average frame rate by preset on both branches](docs/images/fps-by-preset.svg)
 
@@ -67,7 +67,7 @@ code are the biggest parts. Those are what the next work goes after.
 |---|---|
 | Boot, menus, cutscenes | work, 30 fps where the title asks for 30 |
 | The world | renders; ray-traced light and reflections with ray tracing on |
-| Load-in freezes | gone once shaders and pipelines are made ahead (**P** in the launcher): 177 s of waiting in a 24-minute session before, about 5 s in 5 minutes after |
+| Load-in freezes | gone once shaders and pipelines are made ahead (**P** in the launcher); the 4-5 s frame when the world loads is gone too (small buffer copies placed in shared heaps, 2026-11-29) |
 | One-frame glitches with ray tracing (exploding meshes, light jumps) | fixed: the title rewrites some constant buffers after a submission that reads them was sent; those places are learned and such submissions wait (`VICTORY_CARD_STEPS_LEARN`, from AvatarManz #434) |
 | Known wrong | some trees and far objects pop in and out; a light flicker in some low-light scenes without ray tracing |
 
