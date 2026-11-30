@@ -995,3 +995,26 @@ after loading in):
   S runs drifted 18.2 -> 15.9 earlier), not the branch. Comparisons need runs back to back, best after a reboot.
 - `VICTORY_LANE_CORE=1` under that drift: the averages (9.1-11.5 with it, 9.3 without, earlier in the day) do not
   settle it; the slowest tenth does: 6.3-6.9 fps with it in every run, 3.5-4.1 without.
+
+## 2026-11-29 night: the sweep timed; card sides with a guard; more from the forks (runs sw1, xg1)
+
+- The once-a-second sweep on the submitting thread is now timed (a line every second). Run sw1 (Series S without ray
+  tracing): a third of the sweeps over 5 ms, the longest 23 ms, nearly all in letting go of idle host textures
+  (`resource::let_go_idle`, which with a VRAM limit walks every texture each time). New: a look with a limit that
+  lets nothing go is not made again for 10 s unless what is to go grows by a quarter
+  (`VICTORY_TEXTURE_SWEEP_BACKOFF=0`: every second; after MahanYTT/VIctory-MA 6d2e7f98). In xg1 36 looks were left
+  out, but looks that do let textures go still take 5-15 ms: a cheaper look is still to do.
+- The load frame came back at 3.4 s in sw1: with the card sides committed again (since the noise fix) the ~3,400
+  card sides of the world's load are made one by one. New `VICTORY_BUFFER_POOL_GUARD=1` (off) places card sides with
+  a slot twice their size, never used again, so what lies after each is zero, as after a committed buffer. Series X
+  with ray tracing (xg1): 4,096 placed in 68 ms, 10.6 fps (9.1 in xm3 before it), characters clean where seen; but
+  the run took another path through the cutscenes and the boat shot with the noise was not in it, so it stays off
+  until that shot is seen clean. The frame of 3.3 s that is left at the load is not the buffers any more.
+- From the forks today: zivyn/codec-d--cool_fox made the same fix as ours for the load (`VICTORY_SHARED_POOL`:
+  the PC side of title buffer copies cut from blocks made once). CubeB/paradise-fork and MahanYTT/VIctory-MA carry
+  upstream's "coalesce written page parts into copy runs" and refresh-path lock cuts; Xeltax/VIcky measured
+  +0.8-1.05 fps on its ray-tracing boat scene from two levers (a shared read of the watch journal, the submitting
+  thread's wide jobs first). Leads for next time; none applies as a patch here.
+- Researched: AMD and NVIDIA guidance (5-10 `ExecuteCommandLists` a frame, fences as waits for idle, narrow barrier
+  scopes, CPU-visible VRAM). Each that this tree can act on was measured tonight and none helped on this card; what
+  is left is the title's ~700 barriers a frame without ray tracing and the submitting thread with it.
