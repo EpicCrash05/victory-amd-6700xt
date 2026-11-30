@@ -80,7 +80,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 21:08 US Eastern)
+### 2026-11-29 (last updated 21:45 US Eastern)
 
 - **Ports from a survey of the other forks.** The 1,030 active forks of
   Marvisak/VIctory and the VIctory repos search finds were read commit by
@@ -94,8 +94,8 @@ One entry per day of work, newest first. The run-by-run measurements are in
 - **The once-a-second clean-up timed:** up to 23 ms on the submitting thread,
   from scanning every texture. Scans that free nothing now back off for 10 s.
   A guarded way to bring the card side of the load fix back
-  (`VICTORY_BUFFER_POOL_GUARD=1`) is in, off until the shot that showed noise is
-  seen clean with it.
+  (`VICTORY_BUFFER_POOL_GUARD=1`) fixes the Series X noise but blots clothes on
+  Series S, so it stays off.
 - **`hardware-rt` behind `main` on Series X with ray tracing: mostly drift.**
   The fork measured 8.4-8.9 fps; `main`, run right after, 9.1 (10.2-11.5
   earlier tonight). Same code, settings and caches on that preset: the PC slows
