@@ -77,8 +77,21 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-30 (last updated 03:42 US Eastern)
+### 2026-11-30 (last updated 10:22 US Eastern)
 
+- **FSR 4 and frame generation in the launcher and the F1 menu.**
+  `Launcher.cmd` has a new preset (FSR 4 performance to 4K with AMD frame
+  generation, Series X without ray tracing) and three options: the FSR 4 mode
+  (off, quality, balanced, performance, ultra performance), frame generation,
+  and the FSR version (4 or 3.1). The in-game F1 menu shows the same three,
+  each hidden where it does not apply (FSR is Series X only; frame generation
+  and the version need FSR on; the render scale is FSR's while it is on).
+  `scripts/start-amd.ps1` finds AMD's DLLs (`VICTORY_FIDELITYFX_DIR`,
+  `fidelityfx_dir` in `victory.toml`, or `.idelityfx`) and, without them,
+  says so and starts with the game's own upscaler.
+- Tried and left off: dword buffer addresses dropping their two low bits
+  (upstream PR #3894, `VICTORY_VMEM_ALIGN4=1`): 12.6 against 16.0 fps and
+  13 one-frame glitches against none on Series X with FSR 4 performance.
 - **AMD frame generation on the 4K FSR profile.** New `VICTORY_FSR_FRAMEGEN=1`
   (with `-Fsr4K` / `VICTORY_FSR_4K` and AMD's FidelityFX SDK 2.4.0 folder):
   AMD's FSR frame generation makes a picture between every two the game

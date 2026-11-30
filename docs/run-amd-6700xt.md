@@ -1208,3 +1208,47 @@ Afterburner's, which counts frame generation's frames too. Gains are judged on r
   against fg3's 13.5 (FSR 4 costs ~4-5 ms a frame at 4K on this card), but 17 big frames against 1. FSR 4 stays.
 - A bug of mine found by the sampler tests before the push: the `VICTORY_MIN_LOD` floor (default 0) raised
   negative minimum levels of detail to 0 with the switch off. Runs from rp1 to f31 had that; fixed for fp4 on.
+
+## 2026-11-30 early morning: every FSR mode with frame generation, and where the 4K profile's card time goes (runs fb1, fq1, gt2, gt3)
+
+All with frame generation and the learned places (the launcher's default with `VICTORY_FSR_FRAMEGEN=1`), Series X,
+no ray tracing, 4K output; late in a night of runs, so drifted against the earlier ones:
+
+| run | FSR setting (rendered) | rendered fps | displayed fps | big / small one-frame artifacts |
+|---|---|---|---|---|
+| fu3 | ultra (1280x720) | 13.8 | 26.4 | 1 / 351 |
+| fp3 | performance (1920x1080) | 12.4 | 24.7 | 0 / 315 |
+| fp4 | performance, the launcher's default (later) | 10.8 | 20.8 | 2 / 280 |
+| fb1 | balanced (2258x1270) | 10.9 | 21.3 | 1 / 297 |
+| fq1 | quality (2560x1440) | 9.5 | 18.2 | 0 / 318 |
+
+(The big ones left are the start-up screens' flash.) Balanced costs no more than performance and quality only ~12%:
+the frame is not held by the rendered size. Both wait 49-67 ms a frame for the card.
+
+- gt2 (`VICTORY_GPU_TIMING=1`, performance, each list timed alone): the card per frame 84.4 ms: the title's lists 71.8
+  (223), our preludes 7.4 (74 lists), our compares 5.2 (33).
+- gt3 (+ `VICTORY_D3D12_DRED=1`, per command, 39 reports): the title's commands together 42.1 ms of the lists' 71.8: about
+  30 ms of the title's lists is between commands (barriers, our steps recorded among them, idle). Heaviest: an
+  indirect draw (vertex e732a8b4, pixel 456f02b5) 4.9 ms; ScreenProbes_ActivateRays (39f0e9ae) 2.7; **our alias
+  copies 2.0 ms** (views the title places on textures the host writes, in another format: R32_UINT written, R9G9B9E5
+  read, copied texture -> buffer -> texture each time, `texture.rs`); compute 34fb51b8 1.1.
+- Lead: the alias copies as no copy at all (both formats 32 bits: a castable-format texture, D3D12 relaxed format
+  casting, if the driver takes R9G9B9E5 in the cast list).
+- `VICTORY_RESIDENCY_HIGH=1` where the card is over its budget (hm3, `hardware-rt` with the mirror, Series X with ray
+  tracing): 12,105 MB in use against 10,841, rendered 6.6 fps against hm1's 9.6, down to ~2 fps late in the run.
+  Keeping ours resident makes Windows push the title's out harder. Left off.
+- Relaxed format casting is there on this card and driver (D3D12 OPTIONS12; a probe made an R32_UINT texture castable
+  to R9G9B9E5_SHAREDEXP and an R9G9B9E5 view of it): the alias copies (2 ms a frame on the 4K profile) could be views.
+  Two title objects would share one host texture then (their states tracked apart); not done yet.
+- Check of 2026-11-30 ~05:40: no fork commit for this tree (El1xr's new ones speed up the submitting thread: refreshes
+  while waiting, staged write-watch asking, skipped refreshes; the 4K profile waits on the card). The ~30 ms a frame
+  between the title's commands (gt3) is runs 163-165's finding again: the waits of the title's barrier groups (~700 UAV
+  barriers a frame, ~480 of them after real stores the next dispatches read) cost what removing them gave (13.6 ->
+  19.5 fps). AMD's "Breaking Down Barriers" (GDC 2019): a barrier costs what the cores idle during its drain, so the
+  ways left are shorter dispatches before each wait (the register use above) or independent work on another queue.
+
+### Check of 2026-11-30 14:14 GMT: upstream PR #3894 (dword addresses drop their two low bits), tried and left off
+
+- Fork pass: vilocity's AMD mesh-record fix (Y and Z as written, at most 1) is what this tree already does (indirect.rs). zivyn's `VICTORY_PRELUDE_STAB` / `VICTORY_ECL_BATCH` (fewer state-prelude lists and ExecuteCommandLists calls) sit on their `VICTORY_PRELUDE_FOLD`, which this tree lacks: a lead for the card's list-boundary waits, not a patch. Upstream #3896 (particle light atlas unfolded) needs the folded wave form, which this tree does not have.
+- Ported #3894 by hand behind `VICTORY_VMEM_ALIGN4=1` (off; in the shader cache key only when on): scalar loads, scalar buffer loads and dword-or-wider vector buffer loads/stores clear their byte address's two low bits, as the console does in DWORD alignment mode. Shader tests: 306 pass with it on.
+- A/B, Series X, 4K FSR performance, no RT, back to back after a warm-up run (al1) that filled its shader cache: al0 (off) 16.0 rendered fps, >250 ms frames 40, 0 big artifacts; al2 (on) 12.6 rendered fps, >250 ms frames 86, 13 big artifacts (an old interior frame flashing in on the beach at 2:53-2:55). Worse on every count: left off.

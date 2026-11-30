@@ -44,6 +44,36 @@ if ($saved.ContainsKey('VICTORY_MENU_OUTPUT') -or $saved.ContainsKey('VICTORY_ME
 $More.Remove('VICTORY_RENDER_SCALE')
 if ($Console -eq 'series-x' -and $scale -ne 'default') { $More.VICTORY_RENDER_SCALE = "$scale" }
 foreach ($k in $saved.Keys) { if ($k -notlike 'VICTORY_MENU_*') { $More[$k] = $saved[$k] } }
+# FSR 4 to 4K (VICTORY_FSR_4K: quality, balanced, performance or ultra; the F1 menu and Launcher.cmd pick it) is
+# Series X's only: on Series S it is dropped. Frame generation and the FSR version go with it. It needs AMD's
+# FidelityFX DLLs: the folder VICTORY_FIDELITYFX_DIR names, else victory.toml's fidelityfx_dir, else .\fidelityfx;
+# with no upscaler DLL there the game starts with its own upscaler, as said below.
+$fsr = "$($More.VICTORY_FSR_4K)".Trim().ToLowerInvariant()
+if ($fsr -in '', '0' -or $Console -ne 'series-x') {
+    if ($fsr -notin '', '0') { Write-Host "  FSR 4 upscaling is for the Series X profile: off on Series S." -ForegroundColor Yellow }
+    foreach ($k in 'VICTORY_FSR_4K', 'VICTORY_FSR_FRAMEGEN', 'VICTORY_FSR_PROVIDER') { $More.Remove($k) }
+} else {
+    $ffx = $env:VICTORY_FIDELITYFX_DIR
+    if (-not $ffx -and (Test-Path victory.toml)) {
+        $line = Get-Content victory.toml | Where-Object { $_ -match '^\s*fidelityfx_dir\s*=' } | Select-Object -First 1
+        if ($line -match "=\s*['""](.+?)['""]") { $ffx = $Matches[1] }
+    }
+    if (-not $ffx -and (Test-Path (Join-Path $root 'fidelityfx'))) { $ffx = Join-Path $root 'fidelityfx' }
+    if (-not $ffx -or -not (Test-Path (Join-Path $ffx 'amd_fidelityfx_upscaler_dx12.dll'))) {
+        Write-Host "  FSR 4 upscaling needs AMD's amd_fidelityfx_upscaler_dx12.dll (FidelityFX SDK, Kits\FidelityFX\signedbin):" -ForegroundColor Yellow
+        Write-Host "  put its folder in victory.toml (fidelityfx_dir) or VICTORY_FIDELITYFX_DIR. Starting with the game's own upscaler." -ForegroundColor Yellow
+        foreach ($k in 'VICTORY_FSR_4K', 'VICTORY_FSR_FRAMEGEN', 'VICTORY_FSR_PROVIDER') { $More.Remove($k) }
+    } else {
+        $More.VICTORY_FSR_4K = $fsr
+        if (-not $env:VICTORY_FIDELITYFX_DIR) { $More.VICTORY_FIDELITYFX_DIR = $ffx }
+        # FSR picks the size the game draws at.
+        $More.Remove('VICTORY_RENDER_SCALE')
+        if ($More.VICTORY_FSR_FRAMEGEN -eq '1' -and -not (Test-Path (Join-Path $ffx 'amd_fidelityfx_framegeneration_dx12.dll'))) {
+            Write-Host "  Frame generation needs amd_fidelityfx_framegeneration_dx12.dll in $ffx`: off." -ForegroundColor Yellow
+            $More.Remove('VICTORY_FSR_FRAMEGEN')
+        }
+    }
+}
 # The choices as they stand, for the F1 menu to show; where it saves; and how it starts the game again.
 $More.VICTORY_MENU_CONSOLE = $Console
 $More.VICTORY_MENU_RT = if ($NoRayTracing) { '0' } else { '1' }

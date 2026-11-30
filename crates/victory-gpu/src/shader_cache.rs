@@ -148,6 +148,10 @@ fn build() -> [u8; 32] {
         if victory_shader::emit::constants_raw() {
             bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
         }
+        // Upstream PR #3894: dword accesses drop their two low address bits.
+        if victory_shader::emit::vmem_align4() {
+            bytes.extend_from_slice(b"VICTORY_VMEM_ALIGN4=1");
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();

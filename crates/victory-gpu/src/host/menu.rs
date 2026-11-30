@@ -51,6 +51,9 @@ struct Item {
 
 const CONSOLE: &str = "VICTORY_MENU_CONSOLE";
 const SCALE: &str = "VICTORY_MENU_SCALE";
+const FSR: &str = "VICTORY_FSR_4K";
+const FRAMEGEN: &str = "VICTORY_FSR_FRAMEGEN";
+const FSR_VERSION: &str = "VICTORY_FSR_PROVIDER";
 const NONE: [&str; 3] = ["", "", ""];
 
 /// The first value of each is what the launcher's presets start with.
@@ -65,6 +68,15 @@ const ITEMS: &[Item] = &[
     // Series X only (hidden on Series S, which keeps its own size).
     Item { var: SCALE, label: "SERIES X RENDER SCALE", values: &[("default", "2/3 (DEFAULT)"), ("0.58", "0.58 (FASTEST)"), ("0.75", "0.75"), ("0.85", "0.85"), ("1.0", "1.0 (NATIVE)")], live: false,
         about: ["THE SIZE THE GAME DRAWS AT, OF THE OUTPUT.", "SMALLER IS FASTER AND SOFTER.", ""] },
+    // AMD FidelityFX in place of the title's upscaler (Series X only; the DLLs' folder: VICTORY_FIDELITYFX_DIR or
+    // victory.toml's fidelityfx_dir, which scripts\start-amd.ps1 checks). The mode sets the size the game draws at.
+    Item { var: FSR, label: "FSR 4 UPSCALING (TO 4K)", values: &[("", "OFF (GAMES OWN)"), ("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultra", "ULTRA PERFORMANCE")], live: false,
+        about: ["AMD FSR 4 IN PLACE OF THE GAMES OWN UPSCALER, TO 4K.", "QUALITY 2560X1440 INSIDE, PERFORMANCE 1920X1080,", "ULTRA 1280X720. THE RENDER SCALE IS FSRS WHILE ON."] },
+    // Shown with FSR on only.
+    Item { var: FRAMEGEN, label: "FRAME GENERATION (AMD)", values: &[("", "OFF"), ("1", "ON (2X SHOWN)")], live: false,
+        about: ["AMD FRAME GENERATION: A MADE FRAME BETWEEN EACH TWO", "THE GAME DRAWS. ABOUT TWICE THE FRAMES SHOWN, THE", "SAME GAME FRAME RATE AND INPUT DELAY."] },
+    Item { var: FSR_VERSION, label: "FSR VERSION", values: &[("", "FSR 4 (DEFAULT)"), ("3", "FSR 3.1 (FASTER)")], live: false,
+        about: ["FSR 3.1: ABOUT 7 PCT FASTER ON THIS CARD, SOFTER,", "AND MORE ONE-FRAME GLITCHES IN TESTS.", ""] },
     Item { var: "VICTORY_MENU_RELAY", label: "RELAY (SEND WORK AHEAD)", values: &[("1", "ON (FASTER)"), ("0", "OFF")], live: false,
         about: ["SUBMISSIONS SENT AHEAD OF THE CARD: ABOUT 70 PCT MORE", "FRAMES. WITH SERIES X RAY TRACING IT KEEPS 64 LISTS", "IN THE AIR, NOT 160: MORE GAVE ONE-FRAME GLITCHES."] },
     // Shown at once.
@@ -305,9 +317,17 @@ impl Menu {
         ITEMS.iter().position(|i| i.var == var).map_or("", |i| self.values[i].as_str())
     }
 
-    /// Row `row` is left out: the Series X render scale on Series S.
+    /// Row `row` is left out: the Series X render scale and FSR on Series S, the render scale while FSR
+    /// sets the size, and frame generation and the FSR version while FSR is off.
     fn hidden(&self, row: usize) -> bool {
-        ITEMS.get(row).is_some_and(|i| i.var == SCALE && self.value(CONSOLE) == "series-s")
+        let series_s = self.value(CONSOLE) == "series-s";
+        let fsr = !series_s && !matches!(self.value(FSR), "" | "0");
+        ITEMS.get(row).is_some_and(|i| match i.var {
+            SCALE => series_s || fsr,
+            FSR => series_s,
+            FRAMEGEN | FSR_VERSION => !fsr,
+            _ => false,
+        })
     }
 
     fn rows(&self) -> Vec<usize> {
@@ -575,6 +595,8 @@ mod tests {
     #[test]
     fn every_line_fits_and_every_character_has_a_picture() {
         let mut menu = menu();
+        let fsr = ITEMS.iter().position(|i| i.var == FSR).expect("in the menu");
+        "ultra".clone_into(&mut menu.values[fsr]);
         for note in ["", CONFIRM_PREPARE, "SAVED. APPLIES AT THE NEXT START", "RESET. LAUNCHER DEFAULTS AT THE NEXT START", "SAVED. START THE LAUNCHER AGAIN YOURSELF"] {
             menu.note = note.to_owned();
             for at in 0..ITEMS.len() + ACTIONS.len() {
@@ -600,7 +622,28 @@ mod tests {
         "series-s".clone_into(&mut menu.values[console]);
         assert!(!menu.rows().contains(&scale));
         menu.at = scale - 1;
-        assert_eq!(menu.step(1), scale + 1);
+        // (the FSR lines after it are Series X's too)
+        assert_eq!(menu.step(1), at("VICTORY_MENU_RELAY"));
+    }
+
+    #[test]
+    fn fsr_lines_show_where_they_apply() {
+        let mut menu = menu();
+        let at = |var: &str| ITEMS.iter().position(|i| i.var == var).expect("in the menu");
+        let (console, scale, fsr, framegen, version) = (at(CONSOLE), at(SCALE), at(FSR), at(FRAMEGEN), at(FSR_VERSION));
+        // FSR off (the first value): its mode shows, the render scale too, the rest not.
+        let rows = menu.rows();
+        assert!(rows.contains(&fsr) && rows.contains(&scale));
+        assert!(!rows.contains(&framegen) && !rows.contains(&version));
+        // FSR on: frame generation and the version show, the render scale is FSR's.
+        "performance".clone_into(&mut menu.values[fsr]);
+        let rows = menu.rows();
+        assert!(rows.contains(&framegen) && rows.contains(&version));
+        assert!(!rows.contains(&scale));
+        // Series S: none of them.
+        "series-s".clone_into(&mut menu.values[console]);
+        let rows = menu.rows();
+        assert!(!rows.contains(&fsr) && !rows.contains(&framegen) && !rows.contains(&version) && !rows.contains(&scale));
     }
 
     #[test]
