@@ -776,3 +776,21 @@ ReBAR is on on this PC. Baseline: run 156, 13.6 fps (the layer's line, last 20 r
 - On `hardware-rt`, Series S with ray tracing: with the three (bpr2) 3,338 frames in the four minutes, with the two
   switches off (bpr3) 3,406, the buffer pool alone (bpr1) 3,574: within what runs of this preset differ by
   (17.3-18.4 fps). Neither helps nor clearly hurts there; kept for the two branches to stay alike.
+
+## 2026-11-29 evening: the buffer pool's card sides back to committed; a core of its own with ray tracing (runs xl1, xp0, xc1, cp1)
+
+- A screenshot of Series X with ray tracing (xl1) showed a character's hand and neck as coloured noise in the boat
+  scene. The same moment with `VICTORY_BUFFER_POOL=0` (xp0) and with only the card sides committed
+  (`VICTORY_BUFFER_POOL_CARD=0`, xc1) is clean. Most placements were in fresh slots (2 of 4,096 reused), so it is no
+  stale slot: a shader that reads past its view on the card (AMD does not stop it) finds the next slot's copy there.
+  The card sides are committed again by default (`VICTORY_BUFFER_POOL_CARD=1` places them); the PC's sides stay
+  placed.
+- With that (cp1, Series S without ray tracing): the load's long frame 0.35 s (1.5 s in pa1, 4.0 s in tc1), frames
+  over 250 ms 2, 25.1 fps, the slowest tenth 19.2: the freeze is gone with only the PC's sides placed.
+- `VICTORY_LANE_CORE=1` (the submitting thread on a core of its own) on Series X with ray tracing: 11.5, 9.9 and
+  10.2 fps (xl1, xp0, xc1) against 9.3 (bt1, tcx), the slowest tenth 5.6-6.9 against 3.5-4.1. `play-amd.ps1` sets it
+  for the ray-tracing presets.
+- On Series S with ray tracing (`hardware-rt`) a core of its own cost: 15.9 fps with it (rpf1), 19.9 without (rpf2,
+  the best Series S ray-tracing run yet: the slowest tenth 13.2, frames over 250 ms 2, the longest 0.35 s). There the
+  submitting thread is not alone in the way, and the core it takes is missed by the helpers. `play-amd.ps1` sets
+  `VICTORY_LANE_CORE=1` for Series X with ray tracing only.
