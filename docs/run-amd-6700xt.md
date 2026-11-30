@@ -985,3 +985,13 @@ after loading in):
   with ray tracing).
 - Narrower barrier scopes (compute to compute) are much cheaper on AMD in its talks, but the enhanced global
   barrier that would say so (`VICTORY_GROUP_ENHANCED`) measured worse in run 167; the legacy UAV barrier stays.
+
+## 2026-11-29 night: hardware-rt behind main on Series X with ray tracing? Drift (runs hxr1, hxr2, xm3)
+
+- `hardware-rt` measured 8.4 and 8.9 fps (hxr1, hxr2) against main's 10.2-11.5 earlier (xl1, xc1). On this preset the
+  two trees run the same code (the fork's mirror and shortcut are off; its inventory is counters), the launchers give
+  the same settings, the builds the same configuration, and both read the same shader cache (3,895 hits, 0 misses).
+- `main` run right after (xm3): 9.1 fps. So most of the gap is the PC slowing over an evening of runs (as the Series
+  S runs drifted 18.2 -> 15.9 earlier), not the branch. Comparisons need runs back to back, best after a reboot.
+- `VICTORY_LANE_CORE=1` under that drift: the averages (9.1-11.5 with it, 9.3 without, earlier in the day) do not
+  settle it; the slowest tenth does: 6.3-6.9 fps with it in every run, 3.5-4.1 without.
