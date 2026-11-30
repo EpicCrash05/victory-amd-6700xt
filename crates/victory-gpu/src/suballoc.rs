@@ -80,14 +80,23 @@ fn card_on() -> bool {
 }
 
 /// Whether card sides are placed with a guard of zeros after them
-/// (`VICTORY_BUFFER_POOL_GUARD=1`; off): a slot twice their size, never
-/// used again. If what showed noise on placed card sides was shaders
-/// reading past their view into the next slot, this keeps them reading
-/// zeros there.
+/// (`VICTORY_BUFFER_POOL_GUARD=1`; off): a slot twice their size, never used
+/// again. Shaders read past their view on the card and expect what lies there
+/// in a committed buffer: with the next slot's copy there a character's hand
+/// showed noise on Series X (xl1); with zeros the same shot is clean (xg2) but
+/// clothes on Series S show black blotches (gs1; clean without, gs2). So
+/// neither stands in for it, and card sides stay committed.
 fn card_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_POOL_GUARD").is_some_and(|v| v == "1"))
 }
+
+/// Heaps made for guarded card sides, and the most bytes of them
+/// (`VICTORY_BUFFER_POOL_GUARD_MB`, 1024).
+static GUARDED_HEAPS: AtomicU64 = AtomicU64::new(0);
+static GUARDED_MOST: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+    std::env::var("VICTORY_BUFFER_POOL_GUARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1024) << 20
+});
 
 /// A slot of a heap a placed buffer holds: back to its class when dropped.
 /// Drop it through [`crate::host::retire`] only.
@@ -136,6 +145,11 @@ pub(crate) fn buffer(kind: Kind, size: u64) -> Option<Placed> {
     let host = crate::host::host()?;
     let device = &host.device;
     let started = std::time::Instant::now();
+    // Guarded slots are never used again: past `GUARDED_MOST` of their heaps
+    // new card sides are committed, as before.
+    if guarded && GUARDED_HEAPS.load(Ordering::Relaxed) * CHUNK >= *GUARDED_MOST {
+        return None;
+    }
     let mut pool = POOLS[kind as usize][class].lock().unwrap_or_else(|e| e.into_inner());
     let per = (CHUNK / CLASSES[class]) as u32;
     let (heap, index, reused) = match if guarded { None } else { pool.free.pop() } {
@@ -146,6 +160,9 @@ pub(crate) fn buffer(kind: Kind, size: u64) -> Option<Placed> {
                 pool.heaps.push(made);
                 pool.fresh = per;
                 STATS[2].fetch_add(1, Ordering::Relaxed);
+                if guarded {
+                    GUARDED_HEAPS.fetch_add(1, Ordering::Relaxed);
+                }
             }
             pool.fresh -= 1;
             (pool.heaps.len() as u32 - 1, per - 1 - pool.fresh, false)

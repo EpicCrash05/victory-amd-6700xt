@@ -1018,3 +1018,10 @@ after loading in):
 - Researched: AMD and NVIDIA guidance (5-10 `ExecuteCommandLists` a frame, fences as waits for idle, narrow barrier
   scopes, CPU-visible VRAM). Each that this tree can act on was measured tonight and none helped on this card; what
   is left is the title's ~700 barriers a frame without ray tracing and the submitting thread with it.
+- The guard checked (runs xg2, gs1, gs2): Series X with ray tracing, the boat shot whose hand showed noise with
+  placed card sides is clean with the guard (xg2). But with the guard on by default, Series S without ray tracing
+  shows black blotches on both characters' clothes (gs1), clean with it off (gs2). Shaders read past their view on
+  the card and expect what follows in a committed buffer: neither another copy's bytes nor zeros stand in for it.
+  `VICTORY_BUFFER_POOL_GUARD` stays off (1 GiB of guarded heaps at most, `VICTORY_BUFFER_POOL_GUARD_MB`); card sides
+  stay committed. To bring the load fix's card half back, a card side would need what follows its view (the title's
+  next bytes, as the PC side has) rather than a stand-in.
