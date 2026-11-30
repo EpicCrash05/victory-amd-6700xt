@@ -950,3 +950,20 @@ after loading in):
   (new `VICTORY_TEX_UP_QUEUE=1`, off; as `VICTORY_UP_QUEUE` does for copies in the card's memory; tq1): only 1-5 MB a
   frame go that way (first uploads already have a copy queue of their own, `VICTORY_UPLOAD_AHEAD`), 24.7 fps against
   25.2: no gain, left off. The whole survey is in [fork-survey-2026-11-29.md](fork-survey-2026-11-29.md).
+- The release profile without the `diagnostics` feature (rl2, `target\release\victory.exe`): 23.2 fps against 25.2,
+  the slowest tenth 14.9 against 18.8: slower here, not faster (another fork measured its release build 8 % faster).
+  `play-amd.ps1` keeps the diag build.
+
+## 2026-11-29 evening: the buffer pool's card sides back to committed; a core of its own with ray tracing (runs xl1, xp0, xc1, cp1)
+
+- A screenshot of Series X with ray tracing (xl1) showed a character's hand and neck as coloured noise in the boat
+  scene. The same moment with `VICTORY_BUFFER_POOL=0` (xp0) and with only the card sides committed
+  (`VICTORY_BUFFER_POOL_CARD=0`, xc1) is clean. Most placements were in fresh slots (2 of 4,096 reused), so it is no
+  stale slot: a shader that reads past its view on the card (AMD does not stop it) finds the next slot's copy there.
+  The card sides are committed again by default (`VICTORY_BUFFER_POOL_CARD=1` places them); the PC's sides stay
+  placed.
+- With that (cp1, Series S without ray tracing): the load's long frame 0.35 s (1.5 s in pa1, 4.0 s in tc1), frames
+  over 250 ms 2, 25.1 fps, the slowest tenth 19.2: the freeze is gone with only the PC's sides placed.
+- `VICTORY_LANE_CORE=1` (the submitting thread on a core of its own) on Series X with ray tracing: 11.5, 9.9 and
+  10.2 fps (xl1, xp0, xc1) against 9.3 (bt1, tcx), the slowest tenth 5.6-6.9 against 3.5-4.1. `play-amd.ps1` sets it
+  for the ray-tracing presets.

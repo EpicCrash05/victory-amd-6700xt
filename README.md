@@ -77,7 +77,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 18:46 US Eastern)
+### 2026-11-29 (last updated 19:50 US Eastern)
 
 - **Ports from a survey of the other forks.** The 1,030 active forks of
   Marvisak/VIctory and the VIctory repos search finds were read commit by
@@ -88,6 +88,14 @@ One entry per day of work, newest first. The run-by-run measurements are in
   74 against 124-130. The survey, what was taken and what was left and why,
   is in [docs/fork-survey-2026-11-29.md](docs/fork-survey-2026-11-29.md).
 
+- **A fault found in the freeze fix, and fixed.** Placing the card's side of
+  those copies made a character's hands show coloured noise on Series X with ray
+  tracing. Only the PC's side is placed now; the card's side is a buffer of its
+  own again. Without ray tracing the freeze is still gone (longest frame 0.35 s,
+  25.1 fps, slowest tenth 19.2).
+- **With ray tracing, a core of its own for the submitting thread**
+  (`VICTORY_LANE_CORE=1`, now the default there): Series X 9.9-11.5 fps against
+  9.3, and the slowest tenth nearly doubled.
 - **The multi-second freeze at the world's load fixed.** Nearly every run had one
   frame of 4-5.5 s about 45 s in: the title makes ~3,300 small buffers at once,
   and each of our copies of one took two committed buffers made one after

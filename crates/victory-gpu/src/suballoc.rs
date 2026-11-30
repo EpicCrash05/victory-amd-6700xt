@@ -68,6 +68,17 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_POOL").is_none_or(|v| v != "0"))
 }
 
+/// Whether the card's sides are placed too (`VICTORY_BUFFER_POOL_CARD=1`;
+/// off: committed, as before, and only the PC's sides are placed). With them
+/// placed, a character's hands and neck showed noise on Series X with ray
+/// tracing (run xl1; clean with them committed, xc1, and with no pool, xp0):
+/// a shader reading past its view on the card finds the next slot's copy
+/// there, where after a committed buffer it found nothing of the title's.
+fn card_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_BUFFER_POOL_CARD").is_some_and(|v| v == "1"))
+}
+
 /// A slot of a heap a placed buffer holds: back to its class when dropped.
 /// Drop it through [`crate::host::retire`] only.
 pub(crate) struct Slot {
@@ -100,7 +111,7 @@ pub(crate) struct Placed {
 /// the biggest slot, the pool is off, or making it failed (the caller makes
 /// a committed one).
 pub(crate) fn buffer(kind: Kind, size: u64) -> Option<Placed> {
-    if !on() {
+    if !on() || kind == Kind::Card && !card_on() {
         return None;
     }
     let class = CLASSES.iter().position(|&c| size <= c)?;
