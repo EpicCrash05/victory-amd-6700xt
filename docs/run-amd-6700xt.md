@@ -794,3 +794,6 @@ ReBAR is on on this PC. Baseline: run 156, 13.6 fps (the layer's line, last 20 r
   the best Series S ray-tracing run yet: the slowest tenth 13.2, frames over 250 ms 2, the longest 0.35 s). There the
   submitting thread is not alone in the way, and the core it takes is missed by the helpers. `play-amd.ps1` sets
   `VICTORY_LANE_CORE=1` for Series X with ray tracing only.
+- `hardware-rt` on Series X with ray tracing with tonight's defaults (hxr1, a core of its own on): 8.4 fps, the
+  slowest tenth 4.6, one frame of 5.2 s: behind `main` there (10.2-11.5). Not yet looked into: whether the core of its
+  own suits this branch's submitting thread, and where the 5.2 s frame comes from.
