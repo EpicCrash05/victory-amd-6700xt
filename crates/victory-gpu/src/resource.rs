@@ -2238,6 +2238,8 @@ pub(crate) fn let_go_idle() {
     let (mut went, mut bytes, mut first) = (0u64, 0u64, None);
     let all = textures();
     // With a limit, the longest idle first.
+    let began = std::time::Instant::now();
+    let mut cut = false;
     let mut by_age: Vec<(u64, usize)> = Vec::new();
     if most != u64::MAX {
         for &at in all.iter() {
@@ -2266,9 +2268,25 @@ pub(crate) fn let_go_idle() {
     };
     let from = if part == PART { FROM.load(Relaxed) } else { 0 };
     let mut looked = 0;
-    let began = std::time::Instant::now();
+    // A look stops after `VICTORY_SWEEP_SLICE_US` microseconds (0, the
+    // default: no limit) and the next goes on from there (after
+    // trustno1-coder/VIctory-NVIDIA #3578 by BaRian29): the look took up to
+    // 23 ms of the submitting thread at once (run sw1). Off: in the one run
+    // with it at 2,000 (sl1) both characters of the boat scene were nearly
+    // black; that run also let textures go under the card's limit far more
+    // than the clean ones, so which of the two it was is not known yet.
+    static SLICE_US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let slice = *SLICE_US.get_or_init(|| std::env::var("VICTORY_SWEEP_SLICE_US").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
     for at in all.range(from..).take(part).copied().chain(by_age.iter().map(|&(_, at)| at)) {
         if bytes >= most {
+            break;
+        }
+        if slice != 0 && looked % 8 == 7 && began.elapsed().as_micros() as u64 >= slice {
+            if part == PART {
+                FROM.store(at, Relaxed);
+            }
+            SLICED.fetch_add(1, Relaxed);
+            cut = true;
             break;
         }
         looked += 1;
@@ -2317,7 +2335,7 @@ pub(crate) fn let_go_idle() {
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
-    if most != u64::MAX {
+    if most != u64::MAX && !cut {
         if went == 0 {
             EMPTY[0].store(now.max(1), Relaxed);
             EMPTY[1].store(most, Relaxed);
@@ -2335,6 +2353,10 @@ pub(crate) fn let_go_idle() {
         });
     }
 }
+
+/// Looks of [`let_go_idle`] cut short at their time budget, since the start.
+#[cfg(windows)]
+pub(crate) static SLICED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Looks of [`let_go_idle`] left out since the start (its back-off).
 #[cfg(windows)]

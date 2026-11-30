@@ -80,7 +80,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-29 (last updated 21:22 US Eastern)
+### 2026-11-29 (last updated 22:03 US Eastern)
 
 - **Ports from a survey of the other forks.** The 1,030 active forks of
   Marvisak/VIctory and the VIctory repos search finds were read commit by
@@ -91,6 +91,11 @@ One entry per day of work, newest first. The run-by-run measurements are in
   74 against 124-130. The survey, what was taken and what was left and why,
   is in [docs/fork-survey-2026-11-29.md](docs/fork-survey-2026-11-29.md).
 
+- **Leads from the hub's pull requests** (now readable with a GitHub sign-in):
+  a cheaper idle-texture scan, page marks that pay off, and a relay change
+  that removes fetch waits. The scan in slices made characters black in one
+  run, so it is off until the cause is told apart. Eye reflections in the
+  interview scene are wrong (reported, not yet looked into).
 - **The once-a-second clean-up timed:** up to 23 ms on the submitting thread,
   from scanning every texture. Scans that free nothing now back off for 10 s.
   A guarded way to bring the card side of the load fix back

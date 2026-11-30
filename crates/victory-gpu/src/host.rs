@@ -10596,13 +10596,14 @@ impl Meter {
                 let [n, us, most, a, b, c] = [0, 1, 2, 3, 4, 5].map(|i| SWEEP_US[i].swap(0, Ordering::Relaxed));
                 if n > 0 {
                     tracing::info!(
-                        "sweeps on the submitting thread since the last line: {n}, {:.1} ms, the longest {:.1} ms (copies {:.1}, staging {:.1}, host textures {:.1}); host-texture looks backed off since the start {}",
+                        "sweeps on the submitting thread since the last line: {n}, {:.1} ms, the longest {:.1} ms (copies {:.1}, staging {:.1}, host textures {:.1}); host-texture looks backed off since the start {}, cut at their time budget {}",
                         us as f64 / 1000.0,
                         most as f64 / 1000.0,
                         a as f64 / 1000.0,
                         b as f64 / 1000.0,
                         c as f64 / 1000.0,
-                        crate::resource::BACKED_OFF.load(Ordering::Relaxed)
+                        crate::resource::BACKED_OFF.load(Ordering::Relaxed),
+                        crate::resource::SLICED.load(Ordering::Relaxed)
                     );
                 }
             }
