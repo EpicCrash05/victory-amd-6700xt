@@ -1746,3 +1746,21 @@ in memory) against 24.4 (20.5), one 512 MiB block instead of two, 23.4 rendered 
 
 The "private bytes grew while lists were made" figure of the memory line sums the whole process's growth
 during each list's making (other threads included): not the lists' cost.
+
+## All launcher presets with today's build (2026-12-01, 14:35 US Eastern)
+
+Every preset from the user's save, camera turn from 85 s, 4 minutes past Enter, back to back (fm1-fm6), against
+last night's build (rx0, am2, am3, base0, am5, am6). All six stable; the picture right in each (one frame each,
+`I:\Claude\screenshots\sheet-all-modes-2026-12-01.jpg`).
+
+| Preset | Last night rendered fps | Today | >100 ms last night / today |
+|---|---|---|---|
+| 1 Series X, ray tracing | 8.7 | 8.7 | 1,631 / 1,175 (>250 ms 7 / 39) |
+| 2 Series S, ray tracing | 13.1 | 12.4, again 14.6 | 69 / 219, 34 |
+| 3 Series X, no ray tracing | 18.0 | 19.3 | 40 / 34 |
+| 4 Series S plain | 20.1 | **22.5** | 30 / 13 |
+| 5 Series X, FSR 4 performance + frame generation | 11.2 (22.5 shown) | 11.4 (22.1 shown) | 169 / 422 |
+| 6 Series S, FSR 4 quality + frame generation | 21.1 (39.8 shown) | **23.1 (44.5 shown)** | 15 / 12 |
+
+Series S with ray tracing spreads 12.4-15.5 between runs of the same build; with `VICTORY_TEXTURE_STAGE_MS=250` and
+`VICTORY_SEND_TRIM=0` (fm2o) 15.5 in one run: not told apart from the spread.

@@ -77,8 +77,13 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 13:54 US Eastern)
+### 2026-12-01 (last updated 14:35 US Eastern)
 
+- **All six launcher presets, today against last night:** Series S plain 20.1 ->
+  22.5 rendered fps (frames over 100 ms 30 -> 13); Series S FSR quality + frame
+  generation 21.1 -> 23.1 (44.5 shown); Series X without ray tracing 18.0 -> 19.3;
+  the ray-tracing presets about the same (Series X 8.7; Series S 12.4-14.6 against
+  13.1, within run-to-run spread). All stable, picture right.
 - **About 0.8 GB less RAM.** Upload memory for sending data to the card was kept
   for the whole session in the biggest sizes loading needed (blocks of 512 MiB).
   Spares bigger than anything asked for in the last 10-20 s are now let go:
