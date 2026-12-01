@@ -77,8 +77,16 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 02:35 US Eastern)
+### 2026-12-01 (last updated 07:06 US Eastern)
 
+- **Faster loading (about 8 s off a 45 s load).** The game opens its archives
+  without Windows' file cache and reads about a gigabyte in tens of thousands
+  of small calls, each waiting on the drive (about 60 us a call). Read-only
+  opens now go through the cache and read-ahead (3-6 us a call); the bytes are
+  the same, and opens that write or use overlapped reads keep their flags
+  (from azterisx's fork, upstream pr/941). Plain Series S, three runs: launch to
+  gameplay 45 s -> 37-38 s; in-game fps and long frames unchanged within the
+  usual spread. `VICTORY_FILE_BUFFERED=0` turns it off.
 - **Fewer waits before small copies (+7%, steadier frames).** The game copies a
   few hundred bytes of constants into memory our bookkeeping thought the GPU
   was still writing, so the copy and the fill reading it waited for every

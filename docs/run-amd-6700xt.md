@@ -1610,3 +1610,32 @@ one large flash is the loading screen). Other new commits this round: ReZ 310447
 558326912 (diagnostics), 179a2c457 (streaming workers measured, one per logical processor kept: as here); zivyn
 heap-walk and bake work (another lineage). Web (rotation: robust buffer access): nothing beyond the card test of
 2026-11-30 (descriptor views read zeros past their end on the 6700 XT; root views have no bounds).
+
+## Buffered game-file reads (2026-12-01, 07:06 US Eastern)
+
+Fork pass: azterisx 1ba147611 (port of upstream pr/941 with 082c5c36) applied
+cleanly to `crates/victory-hle/src/modules/files.rs`. A read-only, synchronous
+open of a title file drops `FILE_FLAG_NO_BUFFERING` and `FILE_FLAG_RANDOM_ACCESS`
+so Windows' file cache and read-ahead serve it; writable and overlapped opens keep
+their flags. On by default, `VICTORY_FILE_BUFFERED=0` off. The log prints the
+first open of each flag kind and a `title ReadFile` line every 2 s during bursts.
+
+Plain Series S (no RT, no FSR, no frame generation), the user's save, camera turn
+from 85 s, 4 min past Enter. fb0 ran first so fb1 started with nothing cached.
+
+| run | buffered | launch -> gameplay | host ReadFile per call (load bursts) | rendered fps | >100 ms | worst after load |
+|---|---|---|---|---|---|---|
+| fb0  | off | 45 s | 251, 83, 61, 57, 58, 72, 46 us | 20.9 | 19 | 288 ms |
+| fb1  | on  | 37 s | 209, 6, 3 us | 20.8 | 12 | 153 ms |
+| fb1b | on  | 38 s | 89, 5, 3 us | 20.0 | 35 | 313 ms |
+
+`appdata0.rpf` is the archive opened with 0x20000000 (no buffering). About 1 GB is
+read at loading either way. In-game numbers are within the spread of earlier plain
+runs (12-71 frames over 100 ms); fb1b also had the window brought forward for the
+screenshot. Kept on and pushed.
+
+Research (write-watch cost): the main path in `watch.rs` already uses
+`WRITE_WATCH_FLAG_RESET`, the atomic get-and-reset, so nothing to change.
+Research (UAV barrier drains on RDNA2): only the general advice to group
+independent dispatches between barriers; our ~1000 full waits a frame are real
+dependencies, so nothing new.
