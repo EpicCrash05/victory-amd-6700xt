@@ -1764,3 +1764,28 @@ last night's build (rx0, am2, am3, base0, am5, am6). All six stable; the picture
 
 Series S with ray tracing spreads 12.4-15.5 between runs of the same build; with `VICTORY_TEXTURE_STAGE_MS=250` and
 `VICTORY_SEND_TRIM=0` (fm2o) 15.5 in one run: not told apart from the spread.
+
+## The title's counter waits met when the counter moves (ReZ 40218aecf) (2026-12-01, 15:14 US Eastern)
+
+Fork pass: ReZOnGithub/VIctory-lap 40218aecf turned on its `crate::fencewait` (ported whole here as
+`fencewait.rs`, with a plain `HashSet` for its address set; hooks: the title's `Sleep` import in
+`victory-hle` `host.rs`, `fence::set`, `queue::Written::write` for 8-byte values, and the copy-stats line). The
+title waits for counters the card's work moves in one routine (retail build b99f876b74d4a77f, title+0x4fb0ad0):
+`monitorx`/`mwaitx` on the value, then `Sleep(0)` and round again. That one `Sleep(0)` (its return address and the
+stub's bytes checked) becomes a `WaitOnAddress` on the value for at most 1 ms, woken by whatever of ours writes
+it; every other `Sleep` is the system's. `VICTORY_FENCE_WAIT=0` off.
+
+Plain Series S, A-B-B-A (the second B, fw0b, died at start-up in OBS's `graphics-hook64.dll`, as wf1 did; rerun as
+fw0c): 26 waits a frame, 21.5 running out their millisecond, 24 ms a frame waited instead of slept.
+
+| Run | Counter waits | Rendered fps | >100 ms | Worst after loading |
+|---|---|---|---|---|
+| fw1 | on | 22.3 | 7 | 132 ms |
+| fw0 | off | 22.4 | 27 | 201 ms |
+| fw0c | off | 22.4 | 13 | 237 ms |
+| fw1b | on | 22.3 | 10 | 191 ms |
+
+Same rate, fewer long frames with it (as ReZ measured, -0.5 ms a frame there). Kept on.
+
+Research (UAV barrier drains): a barrier between dependent dispatches flushes; its cost is the shader cores left idle
+meanwhile (Pettineo's "Breaking Down Barriers"; GPUOpen GDC 2019). Ours are real dependencies (runs 163-169).

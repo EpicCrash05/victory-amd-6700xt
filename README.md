@@ -77,8 +77,14 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 14:35 US Eastern)
+### 2026-12-01 (last updated 15:14 US Eastern)
 
+- **The game's waits for the card handled without giving its processor away**
+  (from ReZ's fork). When the game waits for a counter the card's work moves it
+  calls Sleep(0) about 26 times a frame; that one call now waits on the counter
+  itself, woken the moment we write it. Plain Series S, both orders: the same
+  frame rate, frames over 100 ms 7 and 10 against 27 and 13.
+  `VICTORY_FENCE_WAIT=0` turns it off.
 - **All six launcher presets, today against last night:** Series S plain 20.1 ->
   22.5 rendered fps (frames over 100 ms 30 -> 13); Series S FSR quality + frame
   generation 21.1 -> 23.1 (44.5 shown); Series X without ray tracing 18.0 -> 19.3;

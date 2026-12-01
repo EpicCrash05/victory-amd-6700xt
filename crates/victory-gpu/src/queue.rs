@@ -868,6 +868,8 @@ pub(crate) enum Written {
 impl Written {
     /// Stores the low `bytes` (4 or 8) of the value at `at`.
     pub(crate) fn write(self, at: *mut u8, bytes: usize) {
+        // (A counter the title may wait for: its waits end once it is written, `crate::fencewait`.)
+        let counter = matches!(self, Written::Value(_)) && bytes == 8;
         let value = match self {
             Written::Value(v) => v,
             Written::GpuTimestamp => {
@@ -890,6 +892,12 @@ impl Written {
                 at.cast::<u64>().write_unaligned(value);
             }
         }
+        #[cfg(windows)]
+        if counter {
+            crate::fencewait::wrote(at as usize);
+        }
+        #[cfg(not(windows))]
+        let _ = counter;
     }
 }
 
