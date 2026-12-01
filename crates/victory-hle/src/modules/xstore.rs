@@ -71,10 +71,12 @@ fn offline(block: *mut AsyncBlock, what: &str) -> HRESULT {
 }
 /// The result functions of calls that failed: their status.
 extern "system" fn status(_: This, block: *mut AsyncBlock) -> HRESULT {
+    super::xnetworking::note("XStore status", String::new());
     xasync::XAsyncGetStatus(block, false)
 }
 
 extern "system" fn create_context(_: This, _user: *const c_void, out: *mut Handle) -> HRESULT {
+    super::xnetworking::note("XStore create_context", String::new());
     put(out, handle(&CONTEXT))
 }
 extern "system" fn close(_: This, _: Handle) {}
@@ -86,6 +88,7 @@ extern "system" fn associated_products_async(
     _per_page: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore associated_products_async", String::new());
     offline(block, "associated products")
 }
 
@@ -97,6 +100,7 @@ extern "system" fn entitled_products_async(
     _per_page: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore entitled_products_async", String::new());
     xasync::finished_with(
         block,
         (&raw const QUERY_CALL).cast(),
@@ -104,6 +108,7 @@ extern "system" fn entitled_products_async(
     )
 }
 extern "system" fn query_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
+    super::xnetworking::note("XStore query_result", String::new());
     xasync::result(block, (&raw const QUERY_CALL).cast(), out)
 }
 /// Empty, so the callback never runs.
@@ -113,13 +118,16 @@ extern "system" fn enumerate_products(
     _: *mut c_void,
     _: *const c_void,
 ) -> HRESULT {
+    super::xnetworking::note("XStore enumerate_products", String::new());
     S_OK
 }
 extern "system" fn has_more_pages(_: This, _: Handle) -> bool {
+    super::xnetworking::note("XStore has_more_pages", String::new());
     false
 }
 /// There is no next page to ask for.
 extern "system" fn next_page_async(_: This, _: Handle, block: *mut AsyncBlock) -> HRESULT {
+    super::xnetworking::note("XStore next_page_async", String::new());
     xasync::finished(block, (&raw const QUERY_CALL).cast(), E_ILLEGAL_METHOD_CALL)
 }
 
@@ -138,6 +146,7 @@ extern "system" fn license_for_package_async(
     package: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore license_for_package_async", String::new());
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
@@ -148,6 +157,7 @@ extern "system" fn license_for_durables_async(
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore license_for_durables_async", String::new());
     tracing::debug!(
         store_id = text(store_id).unwrap_or_default(),
         "durable not owned"
@@ -155,9 +165,11 @@ extern "system" fn license_for_durables_async(
     license_for(false, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
+    super::xnetworking::note("XStore license_result", String::new());
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)
 }
 extern "system" fn is_license_valid(_: This, license: Handle) -> bool {
+    super::xnetworking::note("XStore is_license_valid", String::new());
     license == handle(&VALID)
 }
 
@@ -195,6 +207,7 @@ fn game_license() -> GameLicense {
 }
 
 extern "system" fn game_license_async(_: This, _: Handle, block: *mut AsyncBlock) -> HRESULT {
+    super::xnetworking::note("XStore game_license_async", String::new());
     let license = xasync::bytes(game_license());
     xasync::finished_with(block, (&raw const GAME_LICENSE).cast(), Ok(license))
 }
@@ -203,6 +216,7 @@ extern "system" fn game_license_result(
     block: *mut AsyncBlock,
     out: *mut GameLicense,
 ) -> HRESULT {
+    super::xnetworking::note("XStore game_license_result", String::new());
     xasync::result(block, (&raw const GAME_LICENSE).cast(), out)
 }
 
@@ -212,6 +226,7 @@ extern "system" fn consumable_balance_async(
     _store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore consumable_balance_async", String::new());
     offline(block, "consumable balance")
 }
 extern "system" fn report_fulfillment_async(
@@ -222,6 +237,7 @@ extern "system" fn report_fulfillment_async(
     _tracking_id: *const c_void,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore report_fulfillment_async", String::new());
     offline(block, "consumable fulfillment")
 }
 /// Collections and purchase ids alike.
@@ -232,9 +248,11 @@ extern "system" fn user_id_async(
     _publisher_user_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore user_id_async", String::new());
     offline(block, "user store id")
 }
 extern "system" fn size_status(_: This, block: *mut AsyncBlock, _out: *mut usize) -> HRESULT {
+    super::xnetworking::note("XStore size_status", String::new());
     xasync::XAsyncGetStatus(block, false)
 }
 extern "system" fn string_status(
@@ -243,9 +261,11 @@ extern "system" fn string_status(
     _: usize,
     _: *mut c_char,
 ) -> HRESULT {
+    super::xnetworking::note("XStore string_status", String::new());
     xasync::XAsyncGetStatus(block, false)
 }
 extern "system" fn count_status(_: This, block: *mut AsyncBlock, _out: *mut u32) -> HRESULT {
+    super::xnetworking::note("XStore count_status", String::new());
     xasync::XAsyncGetStatus(block, false)
 }
 extern "system" fn array_status(
@@ -254,6 +274,7 @@ extern "system" fn array_status(
     _: u32,
     _: *mut c_void,
 ) -> HRESULT {
+    super::xnetworking::note("XStore array_status", String::new());
     xasync::XAsyncGetStatus(block, false)
 }
 
@@ -265,6 +286,7 @@ extern "system" fn purchase_ui_async(
     _json: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore purchase_ui_async", String::new());
     offline(block, "purchase page")
 }
 extern "system" fn product_page_ui_async(
@@ -273,6 +295,7 @@ extern "system" fn product_page_ui_async(
     _store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore product_page_ui_async", String::new());
     offline(block, "product page")
 }
 extern "system" fn redeem_ui_async(
@@ -284,9 +307,11 @@ extern "system" fn redeem_ui_async(
     _disallow_csv: bool,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore redeem_ui_async", String::new());
     offline(block, "redeem page")
 }
 extern "system" fn updates_async(_: This, _: Handle, block: *mut AsyncBlock) -> HRESULT {
+    super::xnetworking::note("XStore updates_async", String::new());
     offline(block, "update check")
 }
 /// Installing updates or packages by id alike.
@@ -297,6 +322,7 @@ extern "system" fn install_async(
     _count: usize,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    super::xnetworking::note("XStore install_async", String::new());
     offline(block, "package download")
 }
 
@@ -309,6 +335,7 @@ extern "system" fn package_identifier(
     size: usize,
     buffer: *mut u8,
 ) -> HRESULT {
+    super::xnetworking::note("XStore package_identifier", String::new());
     let title = runtime::title();
     match text(store_id) {
         Some(id) if !title.store_id.is_empty() && id == title.store_id => {
@@ -327,9 +354,11 @@ extern "system" fn register(
     _callback: *const c_void,
     out: *mut u64,
 ) -> HRESULT {
+    super::xnetworking::note("XStore register", String::new());
     put(out, token())
 }
 extern "system" fn unregister(_: This, _: Handle, _token: u64, _wait: bool) -> bool {
+    super::xnetworking::note("XStore unregister", String::new());
     true
 }
 

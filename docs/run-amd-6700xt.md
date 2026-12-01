@@ -1789,3 +1789,39 @@ Same rate, fewer long frames with it (as ReZ measured, -0.5 ms a frame there). K
 
 Research (UAV barrier drains): a barrier between dependent dispatches flushes; its cost is the shader cores left idle
 meanwhile (Pettineo's "Breaking Down Barriers"; GPUOpen GDC 2019). Ours are real dependencies (runs 163-169).
+
+## From VIctory-Hydra: engine quality patches and variable rate shading, both kept off (2026-12-01, 16:44 US Eastern)
+
+ToLIManl/VIctory-Hydra (a unification branch on the cool_fox line, tuned on an RTX 3060) was read for what goes after
+the card's own time, which is what holds plain Series S now.
+
+- **Engine quality patches** (`victory-loader/src/engine.rs` and `patch.rs`, ported whole; one call in `run.rs` after
+  the resolution patcher): byte-verified code and data patches for build 1.0.2.1 (ours), each off unless set and
+  reported Done / Differs / Failed: `VICTORY_LOW_SHADOWS`, `VICTORY_LOW_VOLUMETRIC`, `VICTORY_LOD_SCALE`,
+  `VICTORY_SMALL_CULL`, `VICTORY_VEHICLE_LOD_BIAS`, `VICTORY_SHADOW_CASCADES`, `VICTORY_SHADOW_DIST`,
+  `VICTORY_SHADOW_EXTRAS`, `VICTORY_GRASS_SHADOWS`, `VICTORY_WORLD_DIST_SCALE`, `VICTORY_TREE_*`, `VICTORY_TESS_LOW`
+  and others. All four of the set below applied (Done).
+- **Variable rate shading** (`vrs.rs`, ported; `VICTORY_VRS=soft|1x2|2x1|2x2`, off): Tier 2 shading-rate image with
+  full rate in the middle ~65% and coarser toward the edges, only on passes that draw colour and write depth
+  (`HostPipeline::depth_write`, new). The 6700 XT reports Tier 2 with 8x8 tiles. Picture unchanged in a frame.
+
+Plain Series S from the user's save, 4 minutes each:
+
+| Run | Setting | Rendered fps | >100 ms |
+|---|---|---|---|
+| eg0 | none | 22.1 | 16 |
+| eg1 | Hydra's 8-12 GB set: `LOW_SHADOWS=1`, `LOD_SCALE=0.35`, `SMALL_CULL=2`, `VEHICLE_LOD_BIAS=0.5` | 20.5 | 111 |
+| eg2 | eg1 + `SHADOW_CASCADES=3`, no grass/particle shadows, `LOW_VOLUMETRIC=1` | 21.4 | 21 |
+| vr0 | none (VRS build) | 19.8 | 61 |
+| vr1 / vr1b | `VICTORY_VRS=soft` | 21.8 / 21.1 | 19 / 25 |
+
+Neither helps here. Shorter draw distances (eg1) cost: more detail changes while the camera turns, and streaming is
+where this layer is weakest. VRS is inside the run-to-run spread: it cuts pixel shading in the main passes, while the
+card's time here goes mostly to compute passes and indirect draws. Both stay available, off.
+
+Also in this change, all off unless set: `VICTORY_CLOCK_SCAN=<s>` (`clockscan.rs`: the title's writable image data
+read for clock-like values; it found derived hour/minute copies at image+0x74df898 and +0xab5cdd0 that the game
+rewrites every frame, so writing them does nothing; gta6master's script natives are what set the time), and
+`VICTORY_NET_ONLINE=1` (the connectivity hint says internet access while every server stays blocked; store and
+network calls logged). With it the game asks Rockstar's auth service for a ticket (`CreateTicketXbl3`) every few
+seconds and loads only story content: its online part is a client of Rockstar's servers, nothing local to reach.

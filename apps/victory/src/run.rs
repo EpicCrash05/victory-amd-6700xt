@@ -252,6 +252,14 @@ pub fn run(
         // SAFETY: the image stays mapped and nothing of it has run yet.
         unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
     }
+    // Engine quality overrides (VICTORY_LOW_SHADOWS, VICTORY_LOD_SCALE, ...; each off unless set), byte-verified
+    // against build 1.0.2.1 before anything is written (ToLIManl/VIctory-Hydra `victory_loader::engine`).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::engine::apply_asked(image.base(), size) };
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

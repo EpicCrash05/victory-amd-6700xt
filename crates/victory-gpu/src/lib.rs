@@ -145,6 +145,10 @@ mod tdr;
 mod texture;
 pub mod timeline;
 #[cfg(windows)]
+pub(crate) mod clockscan;
+#[cfg(windows)]
+mod vrs;
+#[cfg(windows)]
 pub mod fencewait;
 #[cfg(windows)]
 pub mod titlewrite;

@@ -30,6 +30,9 @@ pub mod frame_rate;
 pub mod prepare;
 pub(crate) mod publish;
 pub mod resolution;
+/// Byte-verified engine quality patches for build 1.0.2.1 (from ToLIManl/VIctory-Hydra, GPL-3.0-or-later).
+pub mod engine;
+pub mod patch;
 pub mod resolve;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod profile;

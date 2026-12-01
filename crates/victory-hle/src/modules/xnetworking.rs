@@ -50,6 +50,49 @@ pub struct ConnectivityHint {
     pub roaming: bool,
 }
 
+/// Experiment (`VICTORY_NET_ONLINE=1`, off): the hint says internet access (level 3, cost unrestricted, wired),
+/// to see whether the title offers what it hides offline and what it asks for then. Every connection outside
+/// loopback is still refused (`net`), the security allow list still cannot be had: nothing reaches a server.
+fn online() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_NET_ONLINE").is_some_and(|v| v == "1");
+        if on {
+            tracing::warn!("network: the title is told it has internet access (VICTORY_NET_ONLINE=1); every server stays blocked");
+        }
+        on
+    })
+}
+
+const ONLINE: ConnectivityHint = ConnectivityHint {
+    level: 3,
+    cost: 1,
+    interface_type: 1,
+    initialized: true,
+    approaching_data_limit: false,
+    over_data_limit: false,
+    roaming: false,
+};
+
+/// Logs the first calls of `what` (with `VICTORY_NET_ONLINE`, every service call the title makes is of interest).
+pub(crate) fn note(what: &'static str, detail: String) {
+    static SEEN: std::sync::Mutex<Vec<(&'static str, u32)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let n = match seen.iter_mut().find(|(w, _)| *w == what) {
+        Some((_, n)) => {
+            *n += 1;
+            *n
+        }
+        None => {
+            seen.push((what, 1));
+            1
+        }
+    };
+    if n <= 5 || n.is_power_of_two() {
+        tracing::info!(call = what, n, detail, "service call");
+    }
+}
+
 /// Initialized, no connectivity (level 1), cost unknown (0).
 const OFFLINE: ConnectivityHint = ConnectivityHint {
     level: 1,
@@ -93,10 +136,7 @@ extern "system" fn security_info_async(
     url: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        url = text(url).unwrap_or_default(),
-        "security information: offline"
-    );
+    note("XNetworkingQuerySecurityInformationForUrlAsync", text(url).unwrap_or_default());
     xasync::finished(block, (&raw const SECURITY).cast(), UNREACHABLE)
 }
 extern "system" fn security_info_utf16_async(
@@ -104,10 +144,7 @@ extern "system" fn security_info_utf16_async(
     url: *const u16,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        url = wide(url).unwrap_or_default(),
-        "security information (utf16): offline"
-    );
+    note("XNetworkingQuerySecurityInformationForUrlUtf16Async", wide(url).unwrap_or_default());
     xasync::finished(block, (&raw const SECURITY).cast(), UNREACHABLE)
 }
 extern "system" fn security_info_size(_: This, block: *mut AsyncBlock, out: *mut usize) -> HRESULT {
@@ -136,11 +173,13 @@ extern "system" fn verify_certificate(
     _request: *mut c_void,
     _info: *const c_void,
 ) -> HRESULT {
+    note("XNetworkingVerifyServerCertificate", String::new());
     UNREACHABLE
 }
 
 extern "system" fn connectivity_hint(_: This, out: *mut ConnectivityHint) -> HRESULT {
-    put(out, OFFLINE)
+    note("XNetworkingGetConnectivityHint", String::new());
+    put(out, if online() { ONLINE } else { OFFLINE })
 }
 
 /// The hint and preferred port never change offline, so callbacks never run.

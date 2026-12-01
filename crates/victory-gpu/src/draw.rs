@@ -434,6 +434,8 @@ fn argument_copies(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, I
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
+    /// The variable rate shading state last given to the host list (`crate::vrs`).
+    vrs_key: u64,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -1760,6 +1762,8 @@ impl State {
             if !self.bind(list, p, false) {
                 return false;
             }
+            let (vp_w, vp_h) = self.viewports.first().map_or((0, 0), |v| (v.Width.max(0.0) as u32, v.Height.max(0.0) as u32));
+            crate::vrs::apply_for_draw(list, self.targets.len(), self.depth != 0 && p.depth_write, vp_w, vp_h, &mut self.vrs_key);
             if !self.input_buffers(list, p, indexed) {
                 #[cfg(feature = "diagnostics")]
                 crate::pipeline::note_why("an indexed draw whose index buffer has no host copy".to_owned());

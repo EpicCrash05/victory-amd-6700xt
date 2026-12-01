@@ -1213,6 +1213,8 @@ fn create() -> windows::core::Result<Host> {
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
         prio::process_class();
+        crate::clockscan::start();
+        crate::clockscan::test_set();
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             Priority: prio::drawing_queue(),
@@ -7248,6 +7250,11 @@ impl Host {
     /// `parts`: the lists of `runs` at which another part begins
     /// ([`joins`]): those go to the queue in calls of their own, one after the
     /// other, as they would have.
+    /// One list of ours, sent and run now (`crate::vrs`'s shading-rate image upload).
+    pub(crate) fn execute_sync_internal(&self, list: &HostList) {
+        let _ = self.submit(&[list], &[], false);
+    }
+
     fn submit<'a>(&'a self, runs: &[&HostList], parts: &[usize], late: bool) -> Option<(std::sync::MutexGuard<'a, u64>, Sent)> {
         // (`VICTORY_PIPE`: everything prepared is sent first, and nothing
         // else is prepared meanwhile.)
