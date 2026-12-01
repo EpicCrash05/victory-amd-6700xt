@@ -77,8 +77,15 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 11:28 US Eastern)
+### 2026-12-01 (last updated 13:54 US Eastern)
 
+- **About 0.8 GB less RAM.** Upload memory for sending data to the card was kept
+  for the whole session in the biggest sizes loading needed (blocks of 512 MiB).
+  Spares bigger than anything asked for in the last 10-20 s are now let go:
+  23.6 GB private instead of 24.4, the same frame rate. `VICTORY_SEND_TRIM=0`
+  turns it off. A new RAM census shows the rest: about 9 GB is the game's own
+  heap, 3.2 GB copies of game memory the card reads, 3.7 GB the driver's upload
+  memory.
 - **Memory split: the card keeps its own results (+9%, fewer long frames).** Each
   frame we copied about 29 MB of what the card wrote back into the game's memory
   (14 ms a frame), and most of it went straight back up the next frame. Large

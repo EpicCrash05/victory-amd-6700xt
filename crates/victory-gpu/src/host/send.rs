@@ -139,6 +139,7 @@ fn on_card() -> bool {
 }
 
 fn memory(host: &Host, size: u64) -> Option<Memory> {
+    asked(size);
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         let fit = spare.iter().enumerate().filter(|(_, m)| m.size >= size).min_by_key(|(_, m)| m.size).map(|(i, _)| i);
@@ -162,6 +163,29 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
     })
 }
 
+/// Whether spares bigger than any send asked for in the last 10-20 s are let go (`VICTORY_SEND_TRIM`; on by
+/// default since 2026-12-01, `=0` off): the biggest sends come at loading and scene starts (blocks of 512 MiB of
+/// upload memory, write-combined RAM), and spares were kept for good up to [`kept`]. Plain Series S from the
+/// user's save: 23.6 GB private (19.5 GB in memory) against 24.4 (20.5), the same frame rate (runs tr1, rc2).
+fn trim() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SEND_TRIM").is_none_or(|v| v != "0"))
+}
+
+/// The biggest size asked for ([`memory`], rounded as it makes them) in this window of 10 s and the last one,
+/// and when this window began (ms).
+static ASKED: Mutex<(u64, u64, u64)> = Mutex::new((0, 0, 0));
+
+fn asked(size: u64) {
+    let size = size.max(8 << 20).next_power_of_two();
+    let now = crate::host::now_ms();
+    let mut a = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if now.saturating_sub(a.2) >= 10_000 {
+        *a = (0, a.0, now);
+    }
+    a.0 = a.0.max(size);
+}
+
 /// The submission has run.
 pub(super) fn give_back(memory: Memory) {
     let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
@@ -169,6 +193,24 @@ pub(super) fn give_back(memory: Memory) {
     spare.sort_by_key(|m| std::cmp::Reverse(m.size));
     while spare.iter().map(|m| m.size).sum::<u64>() > kept() {
         spare.remove(0);
+    }
+    if trim() {
+        let lately = {
+            let mut a = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::host::now_ms().saturating_sub(a.2) >= 10_000 {
+                *a = (0, a.0, crate::host::now_ms());
+            }
+            a.0.max(a.1).max(8 << 20)
+        };
+        let before = spare.len();
+        spare.retain(|m| m.size <= lately);
+        let gone = before - spare.len();
+        if gone > 0 {
+            static LINES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            if LINES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 20 {
+                tracing::info!(gone, lately_mb = lately >> 20, "send memory: spares bigger than any send lately let go (VICTORY_SEND_TRIM)");
+            }
+        }
     }
 }
 

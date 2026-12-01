@@ -258,9 +258,107 @@ pub(crate) fn take(frames: f64) -> Sample {
     Some((take(&UP), take(&BACK)))
 }
 
+/// RAM census (`VICTORY_WC_STATS=1`, every 30 s): the process's committed memory by kind of region, from a walk
+/// of its address space: private memory in stretches the title asked for through the console's calls (by kind)
+/// and outside them by the size of the allocation they belong to (the driver's and ours: 1 MiB, 2 MiB, 64 MiB
+/// pieces tell who made them), mapped and image memory.
+fn ram_census() {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let last = LAST.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 30_000 {
+        return;
+    }
+    LAST.store(now.max(1), Ordering::Relaxed);
+    let titles = ranges().read().unwrap_or_else(|e| e.into_inner()).clone();
+    let kind_at = |at: usize| match titles.range(..=at).next_back() {
+        Some((_, &(end, k))) if at < end => Some(k),
+        _ => None,
+    };
+    // Private committed bytes: in title stretches by kind; outside by allocation size class.
+    let mut in_title = [0u64; KINDS];
+    let mut by_alloc: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    let (mut mapped, mut image) = (0u64, 0u64);
+    // Allocation base -> its committed private bytes, to class by the allocation's total.
+    let mut allocs: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut at = 0usize;
+    loop {
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a query of our own address space into a local.
+        let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if n == 0 {
+            break;
+        }
+        let (base, size) = (info.BaseAddress as usize, info.RegionSize);
+        if info.State == MEM_COMMIT {
+            match info.Type {
+                0x40000 => mapped += size as u64,
+                0x1000000 => image += size as u64,
+                _ => match kind_at(base) {
+                    Some(k) => in_title[k as usize] += size as u64,
+                    None => *allocs.entry(info.AllocationBase as usize).or_default() += size as u64,
+                },
+            }
+        }
+        let Some(next) = base.checked_add(size) else { break };
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    // The commonest exact sizes of allocations of 8 MiB and more (in KiB), with a base of each and its protection.
+    let mut sizes: BTreeMap<u64, (u64, usize)> = BTreeMap::new();
+    for (&base, &bytes) in &allocs {
+        if bytes >= 8 << 20 {
+            let e = sizes.entry(bytes >> 10).or_insert((0, base));
+            e.0 += 1;
+        }
+    }
+    let mut common: Vec<(u64, u64, usize)> = sizes.into_iter().map(|(kib, (n, base))| (kib, n, base)).collect();
+    common.sort_by(|a, b| (b.1 * b.0).cmp(&(a.1 * a.0)));
+    let common: Vec<String> = common
+        .iter()
+        .take(8)
+        .map(|(kib, n, base)| {
+            let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: as above.
+            unsafe { VirtualQuery(*base as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+            format!("{n} x {kib} KiB (e.g. {base:#x}, protect {:#x})", info.AllocationProtect)
+        })
+        .collect();
+    tracing::info!("RAM census, the commonest sizes of private allocations of 8 MiB and more: {}", common.join(", "));
+    for (_, bytes) in allocs {
+        // Classes: under 1 MiB, then powers of two up to 1 GiB, then 1 GiB and more.
+        let class = if bytes < (1 << 20) { 0 } else { (63 - bytes.leading_zeros() as u64).min(30) };
+        let e = by_alloc.entry(class).or_default();
+        e.0 += 1;
+        e.1 += bytes;
+    }
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let classes: Vec<String> = by_alloc
+        .iter()
+        .filter(|(_, (_, b))| *b >= 32 << 20)
+        .map(|(c, (n, b))| {
+            let name = if *c == 0 { "<1 MiB".to_string() } else { format!("{} MiB+", 1u64 << (c - 20)) };
+            format!("{name}: {n} allocations {:.0} MB", mb(*b))
+        })
+        .collect();
+    tracing::info!(
+        "RAM census, committed: title memory by kind {}; private outside it by allocation size {}; mapped {:.0} MB,          images {:.0} MB",
+        (0..KINDS).map(|i| format!("{} {:.0} MB", NAMES[i], mb(in_title[i]))).collect::<Vec<_>>().join(", "),
+        classes.join(", "),
+        mb(mapped),
+        mb(image)
+    );
+}
+
 /// With the frame-rate line: what [`take`] took, and the title memory
 /// noted of each kind.
 pub(crate) fn log(sample: Sample) {
+    if stats() {
+        ram_census();
+    }
     let Some((up, back)) = sample else {
         return;
     };

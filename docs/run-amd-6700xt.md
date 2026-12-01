@@ -1722,3 +1722,27 @@ of a first scene there). Measured here first, with a new count of library loads 
 AMD driver finds them all: nothing to win; not ported. foxhound's other changes for any card are here already
 (`VICTORY_BURY_THREAD`, the fault handler's cached protection) or fix a path this tree does not have
 (`VICTORY_PLANE_SAME`).
+
+## RAM: where the PC's memory goes, and send memory let go after loading (2026-12-01, 13:54 US Eastern)
+
+New RAM census (`VICTORY_WC_STATS=1`, every 30 s): a walk of the process's address space, committed memory by
+kind. Plain Series S at four minutes (rc2), 24.4 GB private (20.5 GB in memory):
+
+- the title's memory through the console's calls: 2.9 GB private (cached 1.65, write-combined 1.28); its
+  physical pages are mapped views (17.4 GB mapped, the GPU-address twin counting them twice);
+- 140 allocations of exactly 64 MiB, read-write, at addresses in [4 GiB, 2^37) where the title's own
+  allocations go: ~9 GB, the title's own heap (not ours: memory by address holds 1 arena here);
+- write-combined upload memory at high addresses (the driver's for our upload heaps): 2 x 512 MiB, 7 x 128,
+  48 x ~32, 35 x 8 MiB: ~3.7 GB; 91 x 16,188 KiB read-write (1.4 GB, the driver's);
+- host copies of title memory 3.85 GB, of them windows outside buffers 3.2 GB (duplicates of title memory in
+  the PC's memory). The card has 1.6 GB of headroom (9.5 of 11.1 GB in use), so they cannot move there whole;
+  in place (`OpenExistingHeapFromAddress`) they would go to the driver's 2 GiB segment that removed the device
+  in runs 93-106. Left as they are.
+
+`VICTORY_SEND_TRIM` (new, on by default, `=0` off; `host/send.rs`): the memory a submission's sends come from
+was kept as spares up to 768 MiB for good, in sizes doubled up to 512 MiB at loading. Spares bigger than any
+send asked for in the last 10-20 s are let go when memory comes back. tr1 against rc2: 23.6 GB private (19.5 GB
+in memory) against 24.4 (20.5), one 512 MiB block instead of two, 23.4 rendered fps against 23.3.
+
+The "private bytes grew while lists were made" figure of the memory line sums the whole process's growth
+during each list's making (other threads included): not the lists' cost.
