@@ -1689,3 +1689,24 @@ Timeline of 8 frames at 150 s (`VICTORY_TIMELINE`, run tl1): the card runs 38.0 
 the frames is mostly the title's own threads (outside our spans) and the card. With the copy-back gone, plain
 Series S is held by the card: what is left for frame rate is the card's time (the title's shaders), not the
 traffic between the PC's memory and the card.
+
+## Card time: what a second queue could win, and the in-place heap again (2026-12-01, 13:02 US Eastern)
+
+- How the title orders its queues (capture of frame 3001, `VICTORY_CAPTURE_FRAMES`): one graphics queue and four
+  compute queues (about 22 one-list submissions a frame); no queue `Wait` calls at all: the lists wait on and
+  write memory values inside themselves (`WAIT VALUE ... reference <frame>` / `WRITE VALUE`), graphics and compute
+  both ways.
+- `VICTORY_CARD_TIMES=1` now splits the title's lists by the queue it sent them to (`HostList::from_compute`, set
+  where the line makes its jobs; with `VICTORY_LAZY_HOSTS` a list has no host list when the title submits it):
+  per frame the title's graphics-queue lists 37.5 ms, its compute-queue lists **3.3 ms in 19 lists** (run ct4),
+  of 44 ms on the drawing queue. An async-compute queue could overlap at most those 3.3 ms (~8%), less with the
+  in-list waits between the queues: not worth the rewrite and its risks now.
+- `VICTORY_PORT_CONSTANTS=0` (the title's 185 MB graphics heap as a host copy on the card instead of read in place
+  from the PC's memory), re-tested after the split: 20.8 fps and 29% of frames over 50 ms against 21.7 / 22.7 and
+  14-20% (pc0); picture right. In place stays.
+- The card's own list of what lists may read (ct1): 614 MB in card memory, 190 MB in place (65,679 ranges),
+  2.0 GB of windows in the PC's memory (37,306 ranges): upper bounds, not reads; windows in card memory were tried
+  five times (runs 28, 94, 160, wb1 twice) without gain.
+- Research (write-watch cost): a protection downgrade (read-write to read-only) costs a TLB shootdown on every
+  core running the process's threads, more with more threads; promotion does not. `protect_here` already guards
+  runs of blocks in one call; only `protect_alias` goes block by block.

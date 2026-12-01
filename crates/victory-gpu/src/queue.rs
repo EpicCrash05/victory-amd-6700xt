@@ -596,6 +596,18 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
+        // (Before any path takes them: which queue they came to, for the card's times.)
+        if !this.is_null() {
+            let compute = queue(this).kind == 2;
+            for &l in lists {
+                if let Some(h) = crate::list::host_list(l) {
+                    h.from_compute.store(compute, Ordering::Relaxed);
+                    if compute {
+                        crate::host::COMPUTE_SEEN[0].fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
         if behind::on() && !this.is_null() {
             behind::submit(this, lists);
             return;

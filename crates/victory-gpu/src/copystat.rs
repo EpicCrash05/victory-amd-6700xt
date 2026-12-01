@@ -221,8 +221,8 @@ static COMMANDS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64, u64)>>> = Mutex
 pub(crate) enum Timed {
     /// A run's prelude: refreshes of the copies its commands read.
     Prelude,
-    /// The title's list, the run of that place in the submission.
-    Title(usize),
+    /// The title's list, the run of that place in the submission; whether the title sent it to a compute queue.
+    Title(usize, bool),
     /// Ours in front of the lists, the steps done on the card.
     Steps,
     /// The compare of copies in the card's memory, behind the lists.
@@ -235,7 +235,7 @@ impl Timed {
     fn index(self) -> usize {
         match self {
             Timed::Prelude => 0,
-            Timed::Title(_) => 1,
+            Timed::Title(..) => 1,
             Timed::Steps => 2,
             Timed::Compare => 3,
             Timed::Other => 4,

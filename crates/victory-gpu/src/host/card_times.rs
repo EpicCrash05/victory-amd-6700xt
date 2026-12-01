@@ -54,6 +54,8 @@ pub(crate) enum Cat {
     Prelude,
     /// The title's lists.
     Title,
+    /// The title's lists it sent to a compute queue (all run on the drawing queue here).
+    TitleCompute,
     /// Other lists of ours (the timeline's stamps).
     Other,
     /// Fetches of what shaders wrote (the relay's copy queue, or the drawing
@@ -63,7 +65,7 @@ pub(crate) enum Cat {
     Uploads,
 }
 
-const CATS: usize = 9;
+const CATS: usize = 10;
 
 const NAMES: [&str; CATS] = [
     "title bytes sent to card copies",
@@ -72,6 +74,7 @@ const NAMES: [&str; CATS] = [
     "steps on the card",
     "preludes (texture uploads, transitions)",
     "the title's lists",
+    "the title's compute-queue lists",
     "other lists of ours",
     "fetches of what shaders wrote",
     "first texture uploads",
@@ -86,7 +89,8 @@ impl Cat {
         use crate::copystat::Timed;
         match kind {
             Timed::Prelude => Cat::Prelude,
-            Timed::Title(_) => Cat::Title,
+            Timed::Title(_, false) => Cat::Title,
+            Timed::Title(_, true) => Cat::TitleCompute,
             Timed::Steps => Cat::Steps,
             Timed::Compare => Cat::Compare,
             Timed::Other => Cat::Other,
@@ -519,6 +523,11 @@ pub(super) fn line(frames: f64, busy: f64) {
                 state.spans[i] as f64 / frames
             );
         }
+        tracing::info!(
+            sent = crate::host::COMPUTE_SEEN[0].load(std::sync::atomic::Ordering::Relaxed),
+            timed = crate::host::COMPUTE_SEEN[1].load(std::sync::atomic::Ordering::Relaxed),
+            "card times: lists the title sent to compute queues, and timed as such, since the start"
+        );
         tracing::info!(
             "the card's own times per frame (VICTORY_CARD_TIMES=1), between stamps: {text}the drawing queue's spans together {drawing:.1} \
              ms against {busy:.1} ms the card's clock counts it busy (the rest: between submissions, and the card's own handing on); \

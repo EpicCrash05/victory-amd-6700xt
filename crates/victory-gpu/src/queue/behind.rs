@@ -894,6 +894,16 @@ fn jobs_of(this: This, lists: &[This]) -> Vec<Job> {
     // In one piece up to the first list that waits for a memory value, as
     // `super::submit_cut` runs them; the rest part by part.
     let first = lists.iter().position(|&l| crate::list::cut_list(l)).unwrap_or(lists.len());
+    // Which queue the title sent them to, for the card's times (here the host lists exist).
+    let compute = !this.is_null() && super::queue(this).kind == 2;
+    for &l in lists {
+        if let Some(h) = crate::list::host_list(l) {
+            h.from_compute.store(compute, Relaxed);
+            if compute {
+                crate::host::COMPUTE_SEEN[0].fetch_add(1, Relaxed);
+            }
+        }
+    }
     #[cfg(feature = "diagnostics")]
     crate::capture::op(queue, || {
         let named: Vec<String> = lists

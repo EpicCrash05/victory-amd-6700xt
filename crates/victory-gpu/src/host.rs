@@ -1510,8 +1510,13 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
 }
 
 /// A host command list and its allocator, always used together.
+/// Diagnostics of the card's times by queue: lists the title sent to a compute queue, and those of them timed as such.
+pub(crate) static COMPUTE_SEEN: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 pub(crate) struct HostList {
     allocator: ID3D12CommandAllocator,
+    /// The title sent it to a compute queue (for the card's times by kind, `VICTORY_CARD_TIMES`).
+    pub(crate) from_compute: std::sync::atomic::AtomicBool,
     /// With barriers held and joined (`rec`).
     pub(crate) list: rec::Rec,
     /// Work for submission time, in recorded order.
@@ -5287,6 +5292,7 @@ impl Host {
             }
             Ok(HostList {
                 allocator,
+                from_compute: Default::default(),
                 list: rec::Rec::new(list),
                 deferred: Mutex::default(),
                 scratch: Mutex::default(),
@@ -7506,7 +7512,13 @@ impl Host {
                 lists.len(),
                 match &own {
                     Some(own) if std::ptr::eq(own.list(), *list) => crate::copystat::Timed::Steps,
-                    _ => crate::copystat::Timed::Title(_run),
+                    _ => {
+                        let compute = list.from_compute.load(Ordering::Relaxed);
+                        if compute {
+                            COMPUTE_SEEN[1].fetch_add(1, Ordering::Relaxed);
+                        }
+                        crate::copystat::Timed::Title(_run, compute)
+                    }
                 },
             ));
             lists.push(list.list.cast().ok());
@@ -7776,7 +7788,7 @@ impl Host {
             if timing() {
                 let wall = started.elapsed().as_micros() as u64;
                 let mut noted = 0.0;
-                if let crate::copystat::Timed::Title(run) = _kind {
+                if let crate::copystat::Timed::Title(run, _) = _kind {
                     // SAFETY: a plain query.
                     let frequency = unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(1);
                     for (ms, op) in runs[run].slowest(frequency, usize::MAX) {
@@ -7790,7 +7802,7 @@ impl Host {
             // > 1` was the test): the two 50 ms lists of the gameplay
             // frame, each a submission of its own, printed nothing.
             #[cfg(feature = "diagnostics")]
-            if let (true, crate::copystat::Timed::Title(i)) = (timing() && started.elapsed() > std::time::Duration::from_millis(50), _kind) {
+            if let (true, crate::copystat::Timed::Title(i, _)) = (timing() && started.elapsed() > std::time::Duration::from_millis(50), _kind) {
                 // SAFETY: a plain query.
                 let frequency = unsafe { self.queue.GetTimestampFrequency() }.unwrap_or(1);
                 let commands = runs[i].notes.lock().unwrap_or_else(|e| e.into_inner()).len();
