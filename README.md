@@ -77,8 +77,19 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 07:06 US Eastern)
+### 2026-12-01 (last updated 11:28 US Eastern)
 
+- **Memory split: the card keeps its own results (+9%, fewer long frames).** Each
+  frame we copied about 29 MB of what the card wrote back into the game's memory
+  (14 ms a frame), and most of it went straight back up the next frame. Large
+  ranges in write-combined memory (which the console's CPU never reads) and in
+  the game's plain allocations now stay on the card; the pages of the latter are
+  guard pages, and anything the CPU touches is copied back as before from then
+  on. No page was touched in any run. Plain Series S from the user's save:
+  19.9-20.6 -> 21.7-22.7 rendered fps, copy-back 14 ms -> 6 ms, frames over
+  50 ms 26-36% -> 14-20%. `VICTORY_SKIP_WC_BACK=0`, `VICTORY_SKIP_BACK_UNKNOWN=0`
+  turn the two halves off. Also from ReZ: a 6 ms cap on the per-frame texture
+  pass and more spare indirect-batch buffers (about even here, faster indoors).
 - **Faster loading (about 8 s off a 45 s load).** The game opens its archives
   without Windows' file cache and reads about a gigabyte in tens of thousands
   of small calls, each waiting on the drive (about 60 us a call). Read-only

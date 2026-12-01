@@ -33,6 +33,7 @@ mod capture;
 mod compose;
 pub mod console;
 mod wc;
+mod lefttrap;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
 #[cfg(all(windows, feature = "diagnostics"))]

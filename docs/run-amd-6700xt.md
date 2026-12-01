@@ -1639,3 +1639,36 @@ Research (write-watch cost): the main path in `watch.rs` already uses
 Research (UAV barrier drains on RDNA2): only the general advice to group
 independent dispatches between barriers; our ~1000 full waits a frame are real
 dependencies, so nothing new.
+
+## Memory split: the card's results stay on the card (2026-12-01, 11:28 US Eastern)
+
+Plain Series S copied back about 29 MB a frame of what shaders wrote, 14 ms a frame on the submitting thread
+(which was busy ~46 of 47 ms). The census (`VICTORY_WC_STATS=1`, now naming each region with `VirtualQuery`)
+split it: 8.6 MB into write-combined title memory, 20 MB into one private allocation (~0x16a_9264_0000, title
+memory with no console protection noted: "unknown" kind), with as much of that going up again the next frame.
+
+- `VICTORY_SKIP_WC_BACK` (now on by default, `=0` off): write-combined ranges over 1 MiB are left on the card,
+  and the copy then takes only the dwords the title changes (`keep_stores`, from the memory-split branch 9337359).
+- `VICTORY_SKIP_BACK_UNKNOWN` (new, on by default, `=0` off): the same for ranges in memory of unknown kind.
+- `lefttrap.rs` (on with it, `VICTORY_LEFT_TRAP=0` off): the 4 KiB pages of such a range become guard pages;
+  the first CPU access to one (title or our copies) is noted and let through, and a range with a touched page is
+  copied back as before from then on. The handler allocates nothing (it may run inside the title's heap code).
+
+| Run | Left on the card | Rendered fps | >50 ms | >100 ms | Copy-back per frame |
+|---|---|---|---|---|---|
+| wb0 / wb0b / wf0 | nothing | 19.9 / 20.3 / 20.6 | 36 / 26 / 26% | 20 / 20 / 11 | 14 ms, 28.8 MB |
+| wb1 / wb1b | write-combined | 20.7 / 21.2 | 22 / 18% | 11 / 10 | 9.8 ms, 20.9 MB |
+| wu1 / wt1 | + unknown kind | 22.1 / 21.9 | 16 / 18% | 7 / 9 | 6.1 ms, 0.8 MB |
+| dm1 / dm1b | defaults (both, + ReZ texture cap) | 21.7 / 22.7 | 20 / 14% | 15 / 9 | |
+| rt1 | both, Series S ray tracing | 13.5 (am2 13.1) | | | |
+
+Guard census: 5138 pages (20 MB) guarded in every run, no CPU access to any in wt1, rt1, dm1, dmo, dmob, dm1b.
+Up from unknown memory fell 21.5 -> 0.6 MB a frame (the round trip is gone). Picture checked frame by frame
+(five frames 6 s apart in wb0b, wu1, dm1): no difference. Run wf1 crashed at start-up inside OBS's
+`graphics-hook64.dll` (a write into read-execute memory), not in this code.
+
+Also from the fork pass (ReZ, close to this tree): the pass over textures picked by index gets 6 ms a frame once
+the world has drawn 120 frames (e2bf3ae39; `VICTORY_TEXTURE_STAGE_MS=<n>` fixes it), and up to 1,024 spare indirect
+batch buffers (64448a1d9). A-B-B-A here: 21.7 / 22.1 (250 ms) / 21.9 (250 ms) / 22.7: even outdoors; ReZ measured
+-3 ms median indoors. Kept as ReZ ships them. Research (texture let-go): per-frame limits that spread the work
+(WebRender keeps what the last frame used and evicts a few a frame) agree with ReZ's cap.

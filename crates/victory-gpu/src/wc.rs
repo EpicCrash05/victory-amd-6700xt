@@ -35,19 +35,46 @@ const NAMES: [&str; KINDS] = ["unknown", "cached", "write-combined", "uncached"]
 const UNCACHED: u32 = 0x200;
 const WRITE_COMBINED: u32 = 0x400;
 
+/// Whether the title's protections are kept: for the census, or for what is left on the card.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_STATS").is_some_and(|v| v == "1") || skip_back())
+    *ON.get_or_init(|| stats() || skip_back())
+}
+
+/// The census's counting and lines (`VICTORY_WC_STATS=1`).
+fn stats() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WC_STATS").is_some_and(|v| v == "1"))
 }
 
 /// Whether what shaders wrote to write-combined title memory stays on the card instead of being copied back
-/// (`VICTORY_SKIP_WC_BACK=1`; off by default), except declared ranges of at most `VICTORY_SKIP_WC_KEEP` bytes
+/// (`VICTORY_SKIP_WC_BACK`; on by default since 2026-12-01, `=0` off), except declared ranges of at most `VICTORY_SKIP_WC_KEEP` bytes
 /// (1 MiB): the console's CPU writes such memory and does not read it back (uncached reads are slow), so what the
 /// card writes there is the card's alone; small ranges (an exposure, a count the title may read) still come back.
 /// After kylepelham/El1xr's `VICTORY_SKIP_WC_BACK` (from fxceless/victory-fork #868, #1379), written anew here.
+/// A copy with a range left on the card takes only the dwords the title changes from then on (`keep_stores`).
+/// Plain Series S from the user's save, A-B-B-A: 19.9 and 20.3 rendered fps as before, 20.7 and 21.2 with it;
+/// frames over 100 ms 20 and 20 against 11 and 10 (runs wb0, wb1, wb1b, wb0b).
 pub(crate) fn skip_back() -> bool {
+    skip_wc() || skip_unknown()
+}
+
+/// `VICTORY_SKIP_WC_BACK=1` alone.
+fn skip_wc() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_WC_BACK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_WC_BACK").is_none_or(|v| v != "0"))
+}
+
+/// Memory split (`VICTORY_SKIP_BACK_UNKNOWN`; on by default since 2026-12-01, `=0` off): declared ranges over [`keep_bytes`] lying in memory
+/// of unknown kind (no console protection was asked for there: the title's own heap and plain allocations, which
+/// in plain Series S take 20 MB a frame of copy-back into one allocation, as much going up again) stay on the card
+/// too. Unlike write-combined memory the title may read these with its CPU, so their pages are guarded
+/// ([`crate::lefttrap`]): a range the CPU touched is copied back as before from then on. Plain Series S from the
+/// user's save: 22.1 and 21.9 rendered fps (runs wu1, wt1) against 19.9-20.6 with neither switch, copying back
+/// 14 ms and 29 MB a frame -> 6 ms and 1 MB; no page touched in 4 minutes, with or without ray tracing (wt1, rt1).
+pub(crate) fn skip_unknown() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_BACK_UNKNOWN").is_none_or(|v| v != "0"))
 }
 
 /// `VICTORY_SKIP_WC_KEEP`: declared ranges of at most this many bytes are copied back all the same.
@@ -66,7 +93,18 @@ pub(crate) fn leave_on_card(from: usize, to: usize) -> bool {
         return false;
     }
     let map = ranges().read().unwrap_or_else(|e| e.into_inner());
-    matches!(map.range(..=from).next_back(), Some((_, &(end, Kind::WriteCombined))) if to <= end)
+    let wc = matches!(map.range(..=from).next_back(), Some((_, &(end, Kind::WriteCombined))) if to <= end);
+    // (`VICTORY_SKIP_BACK_UNKNOWN`: or no range noted anywhere in `[from, to)`.)
+    let unknown = || {
+        skip_unknown()
+            && !matches!(map.range(..=from).next_back(), Some((_, &(end, _))) if end > from)
+            && map.range(from..to).next().is_none()
+            && !crate::lefttrap::touched(from, to)
+    };
+    if wc {
+        return skip_wc();
+    }
+    unknown()
 }
 
 /// Start of a range -> (end, kind); ranges never overlap.
@@ -134,15 +172,52 @@ static BACK: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 
 /// `bytes` of title memory at `address` were copied up.
 pub(crate) fn up(address: usize, bytes: u64) {
-    if on() && bytes != 0 {
+    if stats() && bytes != 0 {
         UP[kind(address) as usize].fetch_add(bytes, Ordering::Relaxed);
     }
 }
 
+/// Of [`BACK`]'s unknown kind, by the address's 4 GiB region (`address >> 32`): bytes, and the
+/// lowest address seen there (for asking the system what that memory is).
+static BACK_REGION: std::sync::Mutex<BTreeMap<usize, (u64, usize)>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// What the system says the memory at `address` is: its allocation's base, the region's size,
+/// state, protection and type.
+fn what_is(address: usize) -> String {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a query of our own address space into a local.
+    let n = unsafe { VirtualQuery(address as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+    if n == 0 {
+        return "not answered".into();
+    }
+    let kind = match info.Type {
+        0x20000 => "private",
+        0x40000 => "mapped",
+        0x1000000 => "image",
+        _ => "-",
+    };
+    format!(
+        "allocation {:#x}, region {:#x} +{} MB, state {:#x}, protect {:#x}, {kind}",
+        info.AllocationBase as usize,
+        info.BaseAddress as usize,
+        info.RegionSize >> 20,
+        info.State,
+        info.Protect
+    )
+}
+
 /// `bytes` were put back into title memory at `address`.
 pub(crate) fn back(address: usize, bytes: u64) {
-    if on() && bytes != 0 {
-        BACK[kind(address) as usize].fetch_add(bytes, Ordering::Relaxed);
+    if stats() && bytes != 0 {
+        let k = kind(address);
+        BACK[k as usize].fetch_add(bytes, Ordering::Relaxed);
+        if k == Kind::Unknown {
+            let mut map = BACK_REGION.lock().unwrap_or_else(|e| e.into_inner());
+            let e = map.entry(address >> 32).or_insert((0, usize::MAX));
+            e.0 += bytes;
+            e.1 = e.1.min(address);
+        }
     }
 }
 
@@ -152,7 +227,7 @@ pub(crate) type Sample = Option<([f64; KINDS], [f64; KINDS])>;
 /// Takes the counters as the frame-rate line takes its own (every second,
 /// over the same frames), so that the line printed beside it matches it.
 pub(crate) fn take(frames: f64) -> Sample {
-    if !on() {
+    if !stats() {
         return None;
     }
     let take = |a: &[AtomicU64; KINDS]| -> [f64; KINDS] {
@@ -178,6 +253,17 @@ pub(crate) fn log(sample: Sample) {
     let part = |v: &[f64; KINDS]| {
         (0..KINDS).map(|i| format!("{} {:.1}", NAMES[i], v[i])).collect::<Vec<_>>().join(", ")
     };
+    let taken = std::mem::take(&mut *BACK_REGION.lock().unwrap_or_else(|e| e.into_inner()));
+    let regions: Vec<String> = taken
+        .iter()
+        .filter(|(_, (bytes, _))| *bytes >= 50_000)
+        .map(|(region, (bytes, low))| {
+            format!("{region:#x}_0000_0000: {:.1} MB, lowest {low:#x} ({})", *bytes as f64 / 1e6, what_is(*low))
+        })
+        .collect();
+    if !regions.is_empty() {
+        tracing::info!("copied back into memory of unknown kind since the last line, by region: {}", regions.join(", "));
+    }
     tracing::info!(
         "title memory by what the title asked for (VICTORY_WC_STATS), MB per frame: copied up {}; copied back {}; \
          noted so far: {}",

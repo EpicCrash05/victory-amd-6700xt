@@ -1466,7 +1466,17 @@ struct BatchBuf(ID3D12Resource);
 unsafe impl Send for BatchBuf {}
 
 static SPARE_BATCH: Mutex<Vec<BatchBuf>> = Mutex::new(Vec::new());
-const SPARE_BATCH_MAX: usize = 64;
+/// The most of them kept spare: while the card has room, and when it is
+/// nearly full (256 KiB each: 256 MiB and 64 MiB at most).
+///
+/// It was 64 and 16. A frame of a heavy scene resets some 360 host lists,
+/// and what they gave back past that was let go and made again by the next
+/// lists that clamp indirect arguments, in the middle of their translation:
+/// at Jason's house with the camera turning, 9.4 ms a frame of the
+/// translating threads in `CreateCommittedResource` under `State::batched`
+/// (profile pin1), over a millisecond each.
+const SPARE_BATCH_MAX: usize = 1024;
+const SPARE_BATCH_FULL: usize = 256;
 
 fn take_batch_buffer(size: u64) -> Option<ID3D12Resource> {
     if let Some(BatchBuf(buf)) = SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner()).pop() {
@@ -1481,7 +1491,10 @@ fn give_batch_buffers(buffers: Vec<ID3D12Resource>) {
     if buffers.is_empty() {
         return;
     }
-    let limit = if keep_freed() { SPARE_BATCH_MAX } else { 16 };
+    let limit = if keep_freed() { SPARE_BATCH_MAX } else { SPARE_BATCH_FULL };
+    // (Diagnostics: as it was, in the A/B phases that name the switch.)
+    #[cfg(feature = "diagnostics")]
+    let limit = if crate::ab::pick("VICTORY_BATCH_POOL_OLD") == Some(true) { limit.min(if keep_freed() { 64 } else { 16 }) } else { limit };
     let mut overflow = Vec::new();
     {
         let mut spare = SPARE_BATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -6186,6 +6199,11 @@ impl Host {
                     let copy = std::sync::Arc::as_ptr(&r.shadow) as usize;
                     // (`VICTORY_SKIP_WC_BACK`: a range in write-combined title memory stays on the card.)
                     if crate::wc::leave_on_card(r.declared.0, r.declared.1) {
+                        // (Memory split: from here on only the dwords the title changes go up into this copy, so a
+                        // refresh of a page the title writes does not carry stale title memory over what was left on
+                        // the card; without it run fu4 had 21 big artifacts. From the memory-split branch, 9337359.)
+                        r.shadow.keep_stores();
+                        crate::lefttrap::arm(r.declared.0, r.declared.1);
                         crate::wc::SKIPPED[0].fetch_add(u64::from(r.span.pieces), Ordering::Relaxed);
                         crate::wc::SKIPPED[1].fetch_add((r.declared.1 - r.declared.0) as u64, Ordering::Relaxed);
                         continue;
@@ -11449,6 +11467,7 @@ impl Meter {
                     );
                 }
                 crate::wc::log(wc_sample);
+                crate::lefttrap::log();
                 pacing_line();
                 crate::fsr_fg::line();
                 tracing::info!(
