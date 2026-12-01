@@ -266,7 +266,7 @@ fn new_heap(device: &ID3D12Device, kind: Kind) -> Option<ID3D12Heap> {
         SizeInBytes: CHUNK,
         Properties: properties,
         Alignment: 0,
-        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | crate::host::not_resident(),
+        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | crate::host::not_resident_buffer(),
     };
     let mut heap: Option<ID3D12Heap> = None;
     // SAFETY: plain creation; the heap is made resident and waited for
@@ -274,8 +274,8 @@ fn new_heap(device: &ID3D12Device, kind: Kind) -> Option<ID3D12Heap> {
     let made = unsafe {
         device.CreateHeap(&desc, &mut heap).and_then(|()| {
             let h = heap.as_ref().ok_or_else(windows::core::Error::empty)?;
-            crate::host::resident(device, h)?;
-            crate::host::mapped_at(device, std::panic::Location::caller())
+            crate::host::resident_buffer(device, h)?;
+            crate::host::mapped_at_buffer(device, std::panic::Location::caller())
         })
     };
     match made {

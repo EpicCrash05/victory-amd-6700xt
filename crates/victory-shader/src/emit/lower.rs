@@ -140,6 +140,18 @@ pub fn vmem_align4() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_VMEM_ALIGN4").is_some_and(|v| v == "1"))
 }
 
+/// Whether title memory by address is read through one buffer
+/// (`VICTORY_MEMORY_ONE=1` or `2`, the host side's two ways of holding it; off by default; `victory-gpu` `one.rs`): every copy
+/// that holds such pages is mapped into one reserved buffer, a directory entry's
+/// place is the place in it, and its view is the run's first slot. The access
+/// takes that slot's handle, uniform: no loop over the lanes' copies. A page
+/// without a copy (and a closed one, for a store) is read past the view's end:
+/// zeros, a store dropped. Part of the translation: the shader cache keys on it.
+pub fn memory_one() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MEMORY_ONE").is_some_and(|v| v == "1" || v == "2"))
+}
+
 const TWO_PI: f32 = std::f32::consts::TAU;
 /// `s_sendmsg` id of a mesh or NGG stage's output allocation request.
 const GS_ALLOC_REQ: u16 = 9;
@@ -3786,13 +3798,28 @@ impl<'a> Lower<'a> {
             copy
         };
         let base = self.host_word(RootType::Other(USER_MEMORY_BASE), 0, 0);
-        let slot = self.s.m.bin(c, Bin::Add, base, copy);
         // The builder's threads read what others of the dispatch wrote (a
         // refit climbs from children to parents): globally coherent.
         let coherent = if crate::spill::is_spilled(self.x.native) { 0x4000 } else { 0 };
         let k64k = k(self, 0xFFFF);
         let within = self.s.m.bin(c, Bin::And, lo, k64k);
         let byte = self.s.m.bin(c, Bin::Add, start, within);
+        if memory_one() {
+            // One view for every page: past its end where there is no copy (or,
+            // for a store, where the page is closed).
+            let missing = self.s.m.cmp(c, pred::EQ, copy, zero);
+            let off = if store {
+                let closed = self.s.m.cmp(c, pred::SLT, number, zero);
+                self.s.m.bin(c, Bin::Or, missing, closed)
+            } else {
+                missing
+            };
+            let past = k(self, 0xFFFF_FFF0);
+            let byte = self.s.m.select(c, off, past, byte);
+            let h = self.s.heap_handle(c, base, false, false, (11 | 0x1000 | coherent, 0));
+            return (h, byte);
+        }
+        let slot = self.s.m.bin(c, Bin::Add, base, copy);
         if intersect::UNIFORM_NEXT.get() {
             let first = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[slot]);
             self.s.flags |= flags::WAVE_OPS;

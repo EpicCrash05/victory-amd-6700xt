@@ -152,6 +152,10 @@ fn build() -> [u8; 32] {
         if victory_shader::emit::vmem_align4() {
             bytes.extend_from_slice(b"VICTORY_VMEM_ALIGN4=1");
         }
+        // Title memory by address through one buffer (`one.rs`). Only when on, as above.
+        if victory_shader::emit::memory_one() {
+            bytes.extend_from_slice(b"VICTORY_MEMORY_ONE=1");
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();

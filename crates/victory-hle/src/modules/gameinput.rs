@@ -17,6 +17,9 @@ use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+/// Scripted pad inputs for repeatable movement runs (`VICTORY_PAD_SCRIPT`).
+mod pad_script;
+
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
@@ -667,14 +670,21 @@ impl State {
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
-        let stand_in = merged(fallback(&keys), mouse);
+        let run = Duration::from_micros(now);
+        let mut stand_in = merged(fallback(&keys), mouse);
         if one_pad {
-            let pad = pads.into_iter().flatten().fold(stand_in, merged);
+            let mut pad = pads.into_iter().flatten().fold(stand_in, merged);
+            pad_script::apply(run, &mut pad);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
             return events;
         }
         let any_pad = pads.iter().any(Option::is_some);
+        let mut pads = pads;
+        match pads.iter_mut().flatten().next() {
+            Some(pad) => pad_script::apply(run, pad),
+            None => pad_script::apply(run, &mut stand_in),
+        }
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }

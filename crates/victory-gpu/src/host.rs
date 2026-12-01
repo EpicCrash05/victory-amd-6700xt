@@ -241,6 +241,37 @@ pub(crate) fn not_resident() -> D3D12_HEAP_FLAGS {
     if wait_resident() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
 }
 
+/// Whether new plain buffers (upload, shared, card buffers and the buffer heaps they are placed in)
+/// are waited for too. `VICTORY_WAIT_RESIDENT=textures`: only textures and their blocks are, as
+/// upstream PR #4644 (isgti07-hub) has it: a plain buffer is named only by lists made after it, which
+/// the system's mapping runs ahead of; a texture is shown in a slot that lists already sent may read
+/// by index (the device losses of 2026-11-25). There, 110,600 waits took 20.9 s of a city drive.
+fn wait_resident_buffers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| wait_resident() && std::env::var_os("VICTORY_WAIT_RESIDENT").is_none_or(|v| v != "textures"))
+}
+
+/// [`not_resident`] for a plain buffer or a heap of them.
+pub(crate) fn not_resident_buffer() -> D3D12_HEAP_FLAGS {
+    if wait_resident_buffers() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
+}
+
+/// [`resident`] for a plain buffer or a heap of them.
+pub(crate) fn resident_buffer(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
+    if !wait_resident_buffers() {
+        return Ok(());
+    }
+    resident(device, object)
+}
+
+/// [`mapped_at`] after a plain buffer or a heap of them.
+pub(crate) fn mapped_at_buffer(device: &ID3D12Device, site: &'static std::panic::Location<'static>) -> windows::core::Result<()> {
+    if !wait_resident_buffers() {
+        return Ok(());
+    }
+    mapped_at(device, site)
+}
+
 /// A queue of its own that new memory is waited for with ([`mapped`]).
 struct Aside {
     queue: ID3D12CommandQueue,
@@ -1181,8 +1212,10 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        prio::process_class();
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+            Priority: prio::drawing_queue(),
             ..Default::default()
         })?;
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
@@ -1595,6 +1628,34 @@ type States = ByCopy<(u32, u32, std::sync::Arc<crate::resource::HostTexture>)>;
 /// leaves behind: it notes which sides it uses as it finds them, and its
 /// prelude copies one side into the other at submission if that side is
 /// behind then. From its first use of a side on, the list knows.
+/// What a list's prelude does ([`HostList::prelude_plan`]), before it is recorded.
+struct PreludePlan {
+    aliasing: Vec<D3D12_RESOURCE_BARRIER>,
+    to_copy: Vec<D3D12_RESOURCE_BARRIER>,
+    syncs: Vec<(std::sync::Arc<crate::resource::HostTexture>, std::sync::Arc<crate::resource::Twin>, bool)>,
+    uploads: Vec<(crate::texture::PreludeUpload, bool)>,
+    bounced: Vec<(ID3D12Resource, u64)>,
+    barriers: Vec<D3D12_RESOURCE_BARRIER>,
+    /// The textures the prelude or its list touches (by their host copy's address).
+    keys: Vec<usize>,
+}
+
+/// Whether the preludes of a submission's lists that touch no texture an earlier list of the same
+/// submission names go into one list in front of the submission's first list, instead of a list each
+/// (`VICTORY_PRELUDE_FRONT=1`; off by default). A prelude with an aliasing barrier keeps its own place:
+/// what the card holds of another texture in that memory may be read by an earlier list. The states
+/// are the same: each prelude moves its textures from where the lists before it left them, and the
+/// lists between do not touch them. 78 prelude lists a frame took 8.7 ms of the card on Series S with
+/// ray tracing (mAt): fewer lists, fewer of their starts and ends.
+fn prelude_front() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PRELUDE_FRONT").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame line: preludes put in the front list, preludes kept in a list of their own,
+/// front lists made.
+pub(crate) static PRELUDES_FRONT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 struct TwinUse {
     /// The depth texture (the title resource's host copy) and its twin.
     depth: std::sync::Arc<crate::resource::HostTexture>,
@@ -4715,6 +4776,7 @@ fn late_line(frames: f64) {
 }
 
 pub(crate) mod aside;
+mod prio;
 pub(crate) mod awake;
 mod card_steps;
 #[cfg(feature = "diagnostics")]
@@ -7324,11 +7386,38 @@ impl Host {
         stage.next("submit: the lists' steps");
         st.next(stages::STEPS);
         #[cfg_attr(not(feature = "diagnostics"), allow(clippy::unused_enumerate_index))]
+        // `VICTORY_PRELUDE_FRONT`: the textures the lists so far name, the plans that go in front, and
+        // where the front list goes.
+        let front_on = prelude_front();
+        let mut named: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        let mut front: Vec<(&HostList, PreludePlan)> = Vec::new();
+        let front_at = lists.len();
         for (_run, list) in runs.iter().enumerate() {
             let uploads = list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
             let preludes = stages::sub(stages::PRELUDE);
-            let prelude = list.prelude(&uploads);
+            let prelude = if front_on {
+                match list.prelude_plan(uploads) {
+                    Some(plan) => {
+                        let ahead = plan.aliasing.is_empty() && plan.keys.iter().all(|k| !named.contains(k));
+                        named.extend(plan.keys.iter().copied());
+                        if ahead {
+                            PRELUDES_FRONT[0].fetch_add(1, Ordering::Relaxed);
+                            front.push((*list, plan));
+                            None
+                        } else {
+                            PRELUDES_FRONT[1].fetch_add(1, Ordering::Relaxed);
+                            list.record_preludes(&[(*list, plan)])
+                        }
+                    }
+                    None => {
+                        named.extend(list.named_textures());
+                        None
+                    }
+                }
+            } else {
+                list.prelude(uploads)
+            };
             drop(preludes);
             if let Some(prelude) = prelude {
                 #[cfg(feature = "diagnostics")]
@@ -7345,6 +7434,26 @@ impl Host {
             ));
             lists.push(list.list.cast().ok());
         }
+        // The preludes put in front, recorded as one list ahead of the first list (in its group:
+        // `firsts` of the later lists move on by one).
+        if let Some(&(owner, _)) = front.first() {
+            PRELUDES_FRONT[2].fetch_add(1, Ordering::Relaxed);
+            if let Some(prelude) = owner.record_preludes(&front) {
+                lists.insert(front_at, Some(prelude));
+                for f in firsts.iter_mut().filter(|f| **f > front_at) {
+                    *f += 1;
+                }
+                #[cfg(feature = "diagnostics")]
+                {
+                    for m in marks.iter_mut().filter(|m| m.0 >= front_at) {
+                        m.0 += 1;
+                    }
+                    let at = marks.iter().position(|m| m.0 > front_at).unwrap_or(marks.len());
+                    marks.insert(at, (front_at, crate::copystat::Timed::Prelude));
+                }
+            }
+        }
+        drop(front);
         batch.fill();
         stage.next("submit: the last refreshes");
         st.next(stages::LAST);
@@ -8448,7 +8557,15 @@ impl HostList {
     /// from the other, if a list submitted earlier left it behind. For
     /// title-written textures refreshed on this submission (`uploads`), it
     /// records `CopyTextureRegion` right before the list runs.
-    fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, bool)]) -> Option<ID3D12CommandList> {
+    fn prelude(&self, uploads: Vec<(crate::texture::PreludeUpload, bool)>) -> Option<ID3D12CommandList> {
+        let plan = self.prelude_plan(uploads)?;
+        self.record_preludes(&[(self, plan)])
+    }
+
+    /// [`HostList::prelude`] up to its recording: what the list's prelude does, with the textures'
+    /// real states moved on as the prelude leaves them (so plans are made in submission order).
+    fn prelude_plan(&self, owned: Vec<(crate::texture::PreludeUpload, bool)>) -> Option<PreludePlan> {
+        let uploads: &[(crate::texture::PreludeUpload, bool)] = &owned;
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
@@ -8585,6 +8702,24 @@ impl HostList {
                 TEX_UP[2].fetch_add(1, Ordering::Relaxed);
             }
         }
+        // Every texture the prelude or the list touches, for [`prelude_front`].
+        let mut keys: Vec<usize> = states.keys().copied().collect();
+        for (depth, twin, _) in &syncs {
+            keys.push(std::sync::Arc::as_ptr(depth) as usize);
+            keys.push(std::sync::Arc::as_ptr(&twin.colour) as usize);
+        }
+        keys.extend(uploads.iter().map(|(upload, _)| std::sync::Arc::as_ptr(&upload.copy) as usize));
+        Some(PreludePlan { aliasing, to_copy, syncs, uploads: owned, bounced, barriers, keys })
+    }
+
+    /// The textures this list names: those of its states (for [`prelude_front`] when it has no
+    /// prelude).
+    fn named_textures(&self) -> Vec<usize> {
+        self.states.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    }
+
+    /// Records `plans` (each with the list it was made for), in order, into this list's prelude pair.
+    fn record_preludes(&self, plans: &[(&HostList, PreludePlan)]) -> Option<ID3D12CommandList> {
         let Some((allocator, list)) = self
             .prelude
             .get_or_init(|| host().and_then(|h| h.make_prelude()))
@@ -8597,20 +8732,22 @@ impl HostList {
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
-                if !aliasing.is_empty() {
-                    list.ResourceBarrier(&aliasing);
-                }
-                if !to_copy.is_empty() {
-                    list.ResourceBarrier(&to_copy);
-                }
-                for (depth, twin, colour) in &syncs {
-                    record_twin_copy(list, &depth.texture, twin, *colour);
-                }
-                for (i, (upload, _)) in uploads.iter().enumerate() {
-                    upload.record(self, list, bounced.get(i).map(|(b, at)| (b, *at)));
-                }
-                if !barriers.is_empty() {
-                    list.ResourceBarrier(&barriers);
+                for (owner, p) in plans {
+                    if !p.aliasing.is_empty() {
+                        list.ResourceBarrier(&p.aliasing);
+                    }
+                    if !p.to_copy.is_empty() {
+                        list.ResourceBarrier(&p.to_copy);
+                    }
+                    for (depth, twin, colour) in &p.syncs {
+                        record_twin_copy(list, &depth.texture, twin, *colour);
+                    }
+                    for (i, (upload, _)) in p.uploads.iter().enumerate() {
+                        upload.record(owner, list, p.bounced.get(i).map(|(b, at)| (b, *at)));
+                    }
+                    if !p.barriers.is_empty() {
+                        list.ResourceBarrier(&p.barriers);
+                    }
                 }
                 list.Close()
             })
@@ -10835,7 +10972,7 @@ impl Host {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    not_resident_buffer(),
                     &desc,
                     D3D12_RESOURCE_STATE_GENERIC_READ,
                     None,
@@ -10843,7 +10980,7 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
+                    resident_buffer(&self.device, b)?;
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -11871,7 +12008,7 @@ impl Host {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    not_resident_buffer(),
                     &desc,
                     D3D12_RESOURCE_STATE_COMMON,
                     None,
@@ -11879,8 +12016,8 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
-                    mapped_at(&self.device, site)?;
+                    resident_buffer(&self.device, b)?;
+                    mapped_at_buffer(&self.device, site)?;
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -11962,7 +12099,7 @@ impl Host {
             self.device
                 .CreateCommittedResource(
                     &heap,
-                    not_resident(),
+                    not_resident_buffer(),
                     &desc,
                     D3D12_RESOURCE_STATE_COMMON,
                     None,
@@ -11970,8 +12107,8 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    resident(&self.device, b)?;
-                    mapped_at(&self.device, site)?;
+                    resident_buffer(&self.device, b)?;
+                    mapped_at_buffer(&self.device, site)?;
                     b.Map(0, None, Some(&mut data))
                 })
         };
@@ -12029,7 +12166,7 @@ impl Host {
         let made = unsafe {
             self.device.CreateCommittedResource(
                 &heap,
-                not_resident(),
+                not_resident_buffer(),
                 &desc,
                 D3D12_RESOURCE_STATE_COMMON,
                 None,
@@ -12040,7 +12177,7 @@ impl Host {
         if let Some(b) = &buffer {
             crate::book::made(b, || "an unordered access buffer".into());
         }
-        let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident(&self.device, b))).and_then(|()| mapped_at(&self.device, site));
+        let made = made.and_then(|()| buffer.as_ref().map_or(Ok(()), |b| resident_buffer(&self.device, b))).and_then(|()| mapped_at_buffer(&self.device, site));
         if made.is_ok()
             && let Some(b) = &buffer
         {

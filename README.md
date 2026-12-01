@@ -77,7 +77,23 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-11-30 (last updated 13:32 US Eastern)
+### 2026-11-30 (last updated 22:14 US Eastern)
+
+- **The game gets the graphics card first (+16% while recording).** Windows
+  shares the card between programs in time slices; with OBS recording (its
+  capture and encoder on the same card) the game's passes waited their turn.
+  The game's drawing queue is now high priority and the process asks for the
+  high class in the card's scheduler (no admin rights needed; from 101Leafy's
+  fork). Series S with ray tracing, FSR 4 quality and frame generation,
+  recorded, in both orders from one save: 12.8 and 13.2 -> 14.6 and 15.7
+  rendered fps, frames over 100 ms 256 and 123 -> 70 and 38.
+  `VICTORY_QUEUE_HIGH=0` / `VICTORY_GPU_PRIO=normal` turn it off.
+- **New, off unless asked:** scripted movement for test runs
+  (`VICTORY_PAD_SCRIPT`, from el1xr's fork), residency waits for textures
+  only (`VICTORY_WAIT_RESIDENT=textures`, 95% fewer waits while streaming),
+  fewer DirectStorage workers (`VICTORY_DSTORAGE_QUARTER=1`), and two
+  experiments that did not pay on this card: one buffer for ray-tracing memory
+  (`VICTORY_MEMORY_ONE`) and a root-state cache (`VICTORY_STATE_CACHE`).
 
 - **Alias copies straight across (+9% on the 4K FSR profile).** Textures the
   game reads in another format than they were written (R32 as R9G9B9E5) were

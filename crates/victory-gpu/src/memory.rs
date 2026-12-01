@@ -78,6 +78,10 @@ use crate::shadow::Shadow;
 
 /// Copies that can be numbered (the run of heap slots is one longer).
 const COPIES: u32 = (1 << 12) - 1;
+
+/// With [`crate::one`] on: each copy's first byte in the one buffer, by its
+/// place in `copies` ([`fill`] adds it to the offset).
+static ONE_BASES: [std::sync::atomic::AtomicU64; COPIES as usize] = [const { std::sync::atomic::AtomicU64::new(0) }; COPIES as usize];
 /// A directory page.
 const PAGE: u64 = 1 << 16;
 /// An arena's bytes.
@@ -312,8 +316,24 @@ impl Memory {
         if flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 == 0 {
             return None;
         }
+        // Through one buffer, a copy outside it cannot be read: its pages read zeros.
+        let one = if crate::one::on() {
+            let Some(at) = crate::one::place(&shadow.buffer) else {
+                crate::one::STATS[crate::one::REFUSED].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| {
+                    let (start, len) = shadow.span();
+                    tracing::warn!(start = format_args!("{start:#x}"), len, "title memory by address: a copy outside the one buffer gets no number; its pages read zeros");
+                });
+                return None;
+            };
+            at
+        } else {
+            0
+        };
         self.copies.push(shadow);
         let n = self.copies.len() - 1;
+        ONE_BASES[n].store(one, std::sync::atomic::Ordering::Relaxed);
         self.numbers.insert(key, n);
         Some(n)
     }
@@ -789,6 +809,9 @@ impl Memory {
             s.came[3],
             self.faulted
         );
+        if let Some(line) = crate::one::line() {
+            tracing::info!("title memory by address: {line}");
+        }
         self.stats.from = Some((now, self.frame));
     }
 }
@@ -849,6 +872,8 @@ fn close(entry: *mut u32, n: usize, offset: u64) {
 
 /// The offset first: a shader that sees the number sees it too.
 fn fill(entry: *mut u32, n: usize, offset: u64) {
+    let index = (n as u32 & !MEMORY_READ_ONLY) as usize;
+    let offset = offset + ONE_BASES.get(index).map_or(0, |b| b.load(std::sync::atomic::Ordering::Relaxed));
     // SAFETY: an entry of the directory, under the mutex.
     unsafe {
         entry.add(1).write_volatile(offset as u32);
@@ -1034,6 +1059,10 @@ pub(crate) fn ready(
             // Every slot of the run: a number shows no view of another kind.
             for n in 0..=COPIES {
                 heap.null_raw_uav_at(base + n);
+            }
+            // Through one buffer: its view is the run's first slot.
+            if let Some(one) = crate::one::buffer() {
+                heap.raw_uav_at(base, &one, 0, crate::one::size());
             }
             (base, 0)
         }

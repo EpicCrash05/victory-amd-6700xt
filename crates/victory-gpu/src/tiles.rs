@@ -1471,6 +1471,218 @@ void look() {
         );
     }
 
+    /// The one buffer of title memory by address (`memory.rs` `VICTORY_MEMORY_ONE`): a reserved
+    /// buffer whose tiles are mapped onto the memory of buffers placed in heaps of ours. Reads at
+    /// its high tiles through one raw view, an unmapped tile, past its end; a write through it
+    /// seen through the placed buffer.
+    const ONE: &str = r#"
+#define RS "RootConstants(num32BitConstants = 4, b0), DescriptorTable(UAV(u1)), UAV(u0)"
+cbuffer k : register(b0) { uint at; uint empty; uint past; uint put; }
+RWByteAddressBuffer words : register(u0);
+RWByteAddressBuffer one : register(u1);
+[RootSignature(RS)]
+[numthreads(1, 1, 1)]
+void look() {
+    words.Store(0, one.Load(at));
+    words.Store(4, one.Load(at + 4));
+    words.Store(8, one.Load(empty));
+    words.Store(12, one.Load(past));
+    one.Store(put, 0x600DF00Du);
+}
+"#;
+
+    #[test]
+    #[ignore = "on the card: run it by name with --ignored --nocapture"]
+    fn one_buffer_on_the_card() {
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("no adapter with tiled resources of tier 2, or no debug layer for a run on the card; skipped");
+            return;
+        };
+        rig.check("the device made");
+        rig.step = "the one buffer: sizes";
+        let reserved = |rig: &Rig, bytes: u64| -> Option<ID3D12Resource> {
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let mut made: Option<ID3D12Resource> = None;
+            // SAFETY: plain creation of a buffer without memory.
+            let asked = unsafe { rig.device.CreateReservedResource(&desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, None, &mut made) };
+            let said = rig.said();
+            eprintln!("a reserved buffer of {} MiB: {asked:?}{}", bytes >> 20, said.map(|s| format!(", the layer: {s}")).unwrap_or_default());
+            asked.ok().and(made)
+        };
+        let mut picked = None;
+        for bytes in [(4u64 << 30) - TILE, 2 << 30, 1 << 30, 512 << 20] {
+            if let Some(b) = reserved(&rig, bytes) {
+                picked = Some((b, bytes));
+                break;
+            }
+        }
+        let (one, size) = picked.expect("a reserved buffer of 512 MiB at least");
+        rig.step = "the one buffer: a placed copy, two tiles mapped at the top";
+        // SAFETY: plain object creation.
+        let (heap, placed) = unsafe {
+            let mut heap: Option<ID3D12Heap> = None;
+            rig.device
+                .CreateHeap(
+                    &D3D12_HEAP_DESC {
+                        SizeInBytes: 64 << 20,
+                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        Alignment: 0,
+                        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                    },
+                    &mut heap,
+                )
+                .unwrap();
+            let heap = heap.unwrap();
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: 64 << 20,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            };
+            let mut placed: Option<ID3D12Resource> = None;
+            rig.device
+                .CreatePlacedResource(&heap, 0, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut placed)
+                .unwrap();
+            (heap, placed.unwrap())
+        };
+        rig.check("the heap and the placed copy made");
+        let top = (size / TILE) as u32 - 2;
+        let at = D3D12_TILED_RESOURCE_COORDINATE { X: top, Y: 0, Z: 0, Subresource: 0 };
+        let region = D3D12_TILE_REGION_SIZE { NumTiles: 2, ..Default::default() };
+        let (flags, starts, counts) = ([D3D12_TILE_RANGE_FLAG_NONE], [5u32], [2u32]);
+        // SAFETY: a live reserved buffer and heap; one region of two tiles on one range.
+        unsafe {
+            rig.queue.UpdateTileMappings(
+                &one,
+                1,
+                Some(&raw const at),
+                Some(&raw const region),
+                &heap,
+                1,
+                Some(flags.as_ptr()),
+                Some(starts.as_ptr()),
+                Some(counts.as_ptr()),
+                D3D12_TILE_MAPPING_FLAG_NONE,
+            );
+        }
+        rig.check("the tiles mapped");
+        // Tiles 5 and 6 of the copy: word i is 0x1000_0000 + i.
+        let upload = rig.buffer(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, 2 * TILE);
+        // SAFETY: a fresh upload buffer of two tiles.
+        unsafe {
+            let mut data = std::ptr::null_mut();
+            upload.Map(0, None, Some(&mut data)).unwrap();
+            let words = std::slice::from_raw_parts_mut(data.cast::<u32>(), (2 * TILE / 4) as usize);
+            for (i, w) in words.iter_mut().enumerate() {
+                *w = 0x1000_0000 + i as u32;
+            }
+            upload.Unmap(0, None);
+        }
+        rig.step = "the one buffer: reads through it";
+        let cs = compile(ONE, s!("look"), s!("cs_5_1")).expect("the test shader compiles");
+        // SAFETY: plain object creation; the view is of the live reserved buffer.
+        let (root, pipeline, views, words, back) = unsafe {
+            let root: ID3D12RootSignature = rig.device.CreateRootSignature(0, &cs[..]).unwrap();
+            let pipeline: ID3D12PipelineState = rig
+                .device
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::transmute_copy(&root),
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: cs.as_ptr().cast(), BytecodeLength: cs.len() },
+                    ..Default::default()
+                })
+                .unwrap();
+            let views: ID3D12DescriptorHeap = rig
+                .device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    NumDescriptors: 1,
+                    Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    NodeMask: 0,
+                })
+                .unwrap();
+            let raw = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_TYPELESS,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                    Buffer: D3D12_BUFFER_UAV {
+                        FirstElement: 0,
+                        NumElements: (size / 4) as u32,
+                        StructureByteStride: 0,
+                        CounterOffsetInBytes: 0,
+                        Flags: D3D12_BUFFER_UAV_FLAG_RAW,
+                    },
+                },
+            };
+            rig.device.CreateUnorderedAccessView(&one, None, Some(&raw const raw), views.GetCPUDescriptorHandleForHeapStart());
+            let words = rig.buffer(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, 256);
+            let back = rig.buffer(D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, 256);
+            (root, pipeline, views, words, back)
+        };
+        rig.check(&format!("a raw view of {} elements", size / 4));
+        let base = u64::from(top) * TILE;
+        let constants: [u32; 4] = [(base + TILE - 4) as u32, (600u64 << 20) as u32, size as u32, (base + 128) as u32];
+        rig.run(|list| {
+            // SAFETY: an open list and live objects.
+            unsafe {
+                list.CopyBufferRegion(&placed, 5 * TILE, &upload, 0, 2 * TILE);
+                list.ResourceBarrier(&[transition(&placed, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+                list.SetDescriptorHeaps(&[Some(views.clone())]);
+                list.SetComputeRootSignature(&root);
+                list.SetPipelineState(&pipeline);
+                list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
+                list.SetComputeRootDescriptorTable(1, views.GetGPUDescriptorHandleForHeapStart());
+                list.SetComputeRootUnorderedAccessView(2, words.GetGPUVirtualAddress());
+                list.Dispatch(1, 1, 1);
+                list.ResourceBarrier(&[
+                    transition(&placed, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    transition(&words, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                ]);
+                list.CopyBufferRegion(&back, 0, &words, 0, 16);
+                list.CopyBufferRegion(&back, 16, &placed, 5 * TILE + 128, 4);
+            }
+        });
+        // SAFETY: a read-back buffer the finished list copied twenty bytes into.
+        let read = unsafe {
+            let mut data = std::ptr::null_mut();
+            back.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 20 }), Some(&mut data)).unwrap();
+            let read = std::slice::from_raw_parts(data.cast::<u32>(), 5).to_vec();
+            back.Unmap(0, None);
+            read
+        };
+        eprintln!(
+            "the one buffer of {} MiB: at the top {:#x} {:#x}, an unmapped tile {:#x}, past the end {:#x}, the write seen in the copy {:#x}",
+            size >> 20,
+            read[0],
+            read[1],
+            read[2],
+            read[3],
+            read[4]
+        );
+        assert_eq!(read[0], 0x1000_3FFF, "the last word of the first mapped tile");
+        assert_eq!(read[1], 0x1000_4000, "the first word of the second");
+        assert_eq!(read[2], 0, "an unmapped tile reads zeros");
+        assert_eq!(read[3], 0, "past the end reads zeros");
+        assert_eq!(read[4], 0x600D_F00D, "a write through the one buffer lands in the placed copy");
+        rig.step = "the end";
+        rig.check("the one buffer");
+        eprintln!("the one buffer passed {}", if rig.card { "ON THE CARD" } else { "on the software adapter" });
+    }
+
     #[test]
     fn floor_saturates_instead_of_wrapping() {
         assert_eq!(parse_floor(None), 1 << 20);

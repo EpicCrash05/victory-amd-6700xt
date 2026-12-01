@@ -497,6 +497,11 @@ fn card_room_for(size: u64) -> Option<(ID3D12Resource, Option<(crate::suballoc::
         CARD_CAPPED[1].fetch_add(size, Ordering::Relaxed);
         return None;
     }
+    // Through one buffer (`crate::one`): every card copy in it, as a shader may
+    // read any by address.
+    if let Some(buffer) = crate::one::uav_buffer(size) {
+        return Some((buffer, None));
+    }
     // Small ones in a slot of a shared heap (`crate::suballoc`).
     if let Some(placed) = crate::suballoc::buffer(crate::suballoc::Kind::Card, size) {
         return Some((placed.buffer, Some((placed.slot, placed.reused))));
@@ -4222,6 +4227,10 @@ impl Shadow {
     /// cannot say what was written, a snapshot is missing, or `runs_left`
     /// ran out. Pages done before that stay done.
     pub(crate) fn merge_under_writes(&self, address: usize, len: usize, runs_left: &mut usize) -> bool {
+        // A copy in the card's memory settles instead ([`merge_card_copies`]).
+        if self.card.is_some() && !merge_card_copies() {
+            return self.stale_under_writes(address, len);
+        }
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
         if from >= to {
@@ -6223,7 +6232,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
     let (staging, data) = host.shared_buffer(len)?;
     let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
-        host.uav_buffer(len).or_else(|| {
+        crate::one::uav_buffer(len).or_else(|| host.uav_buffer(len)).or_else(|| {
             USED.fetch_sub(len, Ordering::Relaxed);
             None
         })
@@ -6642,4 +6651,17 @@ pub(crate) fn near(va: u64) -> String {
         ));
     }
     text
+}
+
+/// Whether [`Shadow::merge_under_writes`] puts the title's bytes into a copy in the card's memory beside
+/// the flights' writes (on by default; `VICTORY_MERGE_CARD_COPIES=0`: such a copy settles the flights
+/// instead, as copies did before `late_exact`; copies in the PC's memory still merge).
+///
+/// After voidopcode/vilocity ccb27fd64 (an idea, written anew): the big flat triangles of moving cars and
+/// people torn for one frame came from this merge into copies in the card's memory (night walks: settled 0
+/// torn of 1,032 frames against 3 of 1,322 merged), and not from the same merge into copies in the PC's
+/// memory; settling cost 16 ms a frame there.
+fn merge_card_copies() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MERGE_CARD_COPIES").is_none_or(|v| v != "0"))
 }

@@ -599,6 +599,29 @@ struct Job {
 // SAFETY: as for `Lane`.
 unsafe impl Send for Job {}
 
+/// How many workers: `VICTORY_DSTORAGE_WORKERS=n` (1 to 64), or one per
+/// logical processor. Fewer leaves more of the processors to the frame's
+/// threads while the title streams, but loading can take longer. (At
+/// Jason's house with the camera turning the sixteen of them used 1.07
+/// processors of the 12.9 the process had busy: thread census,
+/// 2026-11-30.) From DoubleGhosty/cool_fox (`dstorage.rs`, GPL-3.0).
+fn worker_count(asked: Option<usize>, processors: usize) -> usize {
+    let quarter = std::env::var_os("VICTORY_DSTORAGE_QUARTER").is_some_and(|v| v == "1");
+    asked.map_or(if quarter { shared_workers(processors) } else { processors }, |n| n.clamp(1, 64))
+}
+
+/// A quarter of the processors, 2 at least and 8 at most (`VICTORY_DSTORAGE_QUARTER=1`; off by
+/// default here: one worker per logical processor). From upstream pull request 4639 (thatblend,
+/// via CubeB/paradise-fork 38c0b7ba4, GPL-3.0): when the camera turns the title asks for what
+/// comes into view, some hundreds of requests a second, and every worker unpacks at once; each
+/// takes the guards' lock (`victory_gpu`'s `watch`) for the pages it writes, as the threads a frame
+/// waits for do. There, 16 workers against 4 in camera swings: 26-31 % of the frames over 60 ms
+/// against 19.5-21 %, the frame rate with the camera still the same, and 6.7 against 9.8 MB of
+/// textures a frame made ready (what comes into view sharpens later).
+fn shared_workers(processors: usize) -> usize {
+    (processors / 4).clamp(2, 8)
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
@@ -628,12 +651,18 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let workers = worker_count(
+            std::env::var("VICTORY_DSTORAGE_WORKERS").ok().and_then(|v| v.trim().parse().ok()),
+            std::thread::available_parallelism().map_or(4, |n| n.get()),
+        );
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn({
+                        let index = *i;
+                        move || work(scheduler, index)
+                    })
                     .is_ok()
             })
             .count();
@@ -772,9 +801,30 @@ pub(crate) mod stream_log {
 }
 
 /// A worker: runs the next read of the most deserving queue.
-fn work(scheduler: &'static Scheduler) {
+/// Whether worker `index` stays out of the work now: `VICTORY_DSTORAGE_FEW` (diagnostics, flipped
+/// by `VICTORY_AB` while the title runs) leaves `VICTORY_DSTORAGE_FEW_N` (4) of them working, to
+/// measure fewer workers against all of them in one run.
+fn parked(index: usize) -> bool {
+    static BIT: OnceLock<Option<u32>> = OnceLock::new();
+    static FEW: OnceLock<usize> = OnceLock::new();
+    let Some(bit) = *BIT.get_or_init(|| victory_gpu::ab_bit("VICTORY_DSTORAGE_FEW")) else {
+        return false;
+    };
+    let few = *FEW.get_or_init(|| {
+        std::env::var("VICTORY_DSTORAGE_FEW_N").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4usize).max(1)
+    });
+    index >= few && victory_gpu::ab_on(bit)
+}
+
+fn work(scheduler: &'static Scheduler, index: usize) {
     let mut lanes = scheduler.lock();
     loop {
+        // A parked worker waits outside the condition variable, so a wake-up goes to one that works.
+        while parked(index) {
+            drop(lanes);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            lanes = scheduler.lock();
+        }
         let Some(job) = lanes.start() else {
             lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
             continue;
@@ -1763,10 +1813,27 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worker_count_follows_the_processors_and_the_switch() {
+        assert_eq!(super::worker_count(None, 24), 24);
+        assert_eq!(super::worker_count(Some(0), 24), 1);
+        assert_eq!(super::worker_count(Some(8), 24), 8);
+        assert_eq!(super::worker_count(Some(100), 24), 64);
+    }
+
     use std::os::windows::ffi::OsStrExt;
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn workers_that_share_the_frames_processors_are_a_quarter_of_them() {
+        assert_eq!(shared_workers(20), 5);
+        assert_eq!(shared_workers(16), 4);
+        assert_eq!(shared_workers(4), 2);
+        assert_eq!(shared_workers(1), 2);
+        assert_eq!(shared_workers(64), 8);
+    }
     use crate::modules::xgameruntime::method;
 
     fn call<F: Copy>(object: *mut c_void, slot: usize) -> F {

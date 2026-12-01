@@ -87,6 +87,7 @@ pub mod replay;
 #[cfg(windows)]
 mod residency;
 pub mod resource;
+mod rootcache;
 pub mod root;
 #[cfg(windows)]
 mod safecopy;
@@ -100,10 +101,39 @@ mod memory;
 mod shadow;
 #[cfg(windows)]
 mod tiles;
+#[cfg(windows)]
+mod one;
 pub mod signature;
 mod switch;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;
+
+/// The number of `switch` among those `VICTORY_AB` flips while the title runs, for other crates
+/// (diagnostics builds; `None` elsewhere or when it is not named there).
+pub fn ab_bit(switch: &str) -> Option<u32> {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    {
+        ab::bit(switch)
+    }
+    #[cfg(not(all(windows, feature = "diagnostics")))]
+    {
+        let _ = switch;
+        None
+    }
+}
+
+/// Whether the `VICTORY_AB` switch of that number ([`ab_bit`]) is on now.
+pub fn ab_on(bit: u32) -> bool {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    {
+        ab::on(bit)
+    }
+    #[cfg(not(all(windows, feature = "diagnostics")))]
+    {
+        let _ = bit;
+        false
+    }
+}
 #[cfg(windows)]
 mod tdr;
 #[cfg(windows)]

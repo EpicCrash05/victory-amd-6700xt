@@ -1293,3 +1293,216 @@ At ~6,000 shapes a minute (buffer views' offsets and sizes, real fields) the cap
 
 - Fork pass: 101Leafy's `VICTORY_ALIAS_DIRECT` copies a texture the host writes as R32_UINT/SINT into the R9G9B9E5_SHAREDEXP view the title placed over its memory (and back) with one `CopyTextureRegion`, instead of two copies and two barriers through a buffer (D3D12 copies those formats' bits into each other). These are the alias copies the 4K FSR profile showed at 2.0 ms a frame (gt2/gt3). Ported (applied with offsets), A/B on Series X without ray tracing, FSR 4 performance, recorded: ad0 (through the buffer) 15.1 rendered fps, frames over 50 ms 96%; ad1 (straight) 16.5 fps, 69%; all 59 alias copies straight across; one large one-frame artifact in each recording, the same one (0:29, the same score). On by default now; `VICTORY_ALIAS_DIRECT=0` as before.
 - Also seen: zivyn `VRAM_TRIM`/`VRAM_RELIEF` (long-session out-of-VRAM fix) and El1xr `VICTORY_FILL_FREE_PIECES` (waiting textures in free pieces of texture blocks on a full card): leads for the pop-in of a full card (the user's session, card at its budget from minute 23). 101Leafy `VICTORY_KIND_WAITS` (group waits left out when nothing of their kinds was written): the quiet waits' family, which has not paid here.
+
+### Check of 2026-11-30 15:05 EST: settling card copies against torn meshes (vilocity ccb27fd64), tried and left as an option
+
+- Fork pass: voidopcode/vilocity found their torn cars and people (one-frame flat triangles) came from merging the title's bytes into copies in the card's memory beside flights' writes, not from the same merge into copies in the PC's memory (night walks: settled 0 torn of 1,032 frames against 3 of 1,322; 16 ms a frame dearer). Written anew here (no licence there, the idea only): `VICTORY_MERGE_CARD_COPIES=0` makes `merge_under_writes` settle for a copy in the card's memory (`stale_under_writes`); on (merge) by default.
+- A/B, Series X with ray tracing and the relay, recorded: xm0 (default, learned places on) 8.8 rendered fps, 1 big artifact; xm1 (learned places off, card copies settle) 7.0 fps, 1 (the start-up flash). Clean both ways, the learned places cheaper: they stay; the switch stays off.
+- zivyn d36a297a4 (`VICTORY_LAND_PROPAGATE`: a landing gives twin copies the landed blocks on the card, not again from title memory) and fb06412bf (`VICTORY_SHARE=census`: pool pages of copies aliasing another's physical range): for the memory-split branch (step 3 of its design).
+- Research (write-watch cost): no published figures for `GetWriteWatch`/`ResetWriteWatch` on large regions; Linux's equivalents (soft-dirty, userfaultfd write-protect) are described as slow in places and given a combined scan-and-protect call; a get-then-reset must not race the writer.
+
+### 2026-11-30 16:16 EST: a sweep of switches never tried on this card (Series S with ray tracing, FSR 4 quality + frame generation)
+
+485 `VICTORY_*` switches are read by this tree; 341 are not named in these notes. Of the speed-related ones most are on
+by default already (`REFRESH_AHEAD`, `HEAP_SYNC_ASIDE`, `HEAP_PASS_ASIDE`, `ASK_ONCE`, `DECLARE_ONCE`, `QUICK_MIRROR`,
+`MAP_LEAN`, `SCRATCH_POOL`, `BIND_CACHE`, `LIGHT_REFRESH`). Tried, as one bundle, the off ones that cut the
+submitting thread's work: `VICTORY_COPY_BATCH=1` (a list's table views copied in one call, views kept across
+recordings), `VICTORY_BIND_SKIP=1` (repeated binds left out), `VICTORY_JOIN_PARTS=8` (a frame's parts prepared
+together), `VICTORY_ONE_CALL=1` (a joined submission in one `ExecuteCommandLists`).
+
+| Run (in this order, recorded) | Rendered fps | Frames over 100 ms | Big artifacts |
+|---|---|---|---|
+| st0 (default) | 12.7 | 188 | (recording kept) |
+| st1 (bundle) | 14.5 | 101 | 0 |
+| st1b (bundle) | 13.2 | 151 | 0 |
+| st0b (default) | 14.3 | 87 | 0 |
+
+The bundle averages 13.85 against 13.5: inside the runs' spread, as expected where the card is the limit (99% busy):
+left off. With `VICTORY_GPU_TIMING=1` (mAt, memory-split branch) the card spends 8.7 ms a frame in 78 prelude lists and
+5.5 ms in 44 compare lists of ours, of 363 lists a frame (the least one 51 us): fewer, fuller lists is the card-side lead.
+
+### 2026-11-30 16:55 EST: what holds the card's memory, and the texture pool's blocks (Series S with ray tracing, FSR 4 quality + frame generation)
+
+New with the memory line: "the card's memory by what holds it" (`copystat.rs`, the stats panel's split, F3), and the
+texture pool's blocks against what its textures hold. vb1, at four minutes: 9,268 MB in use of 10,804: render targets
+and written textures 1,194; textures the title fills 4,224 (pool blocks; 800 of them held by no texture, already at the
+start: the spare blocks the pool keeps while the card is under 85% of its budget); copies of buffers and windows 810;
+ray-tracing arenas 721; other (the driver, 3,587 host pipelines' code, the swap chain, FSR 4 and frame generation,
+scratch, heaps) 2,320 (780 at the start, before the world). In the PC's memory: 23.6 GB private, of it 3.9 GB host
+copies of title memory (2.6 GB windows outside buffers), 7.1 GB shared with the card in all.
+
+| Run | Pool | Card memory in use | Of pool blocks held by no texture | Rendered fps | Big artifacts |
+|---|---|---|---|---|---|
+| vb1 | as before (64 MiB blocks) | 9,268 MB | 800 MB | 14.1 | - |
+| vp1 | `POOL_FULLEST=1` + `POOL_BLOCK_MB=16` | 8,613 | 193 | 13.9 | (not recorded) |
+| vp2 | the same | 8,600 | 205 | 12.1 | 0 |
+| vb2 | as before | 9,137 | 774 | 14.1 | - |
+| vf1 | `POOL_FULLEST=1` | 9,133 | 716 | 12.7 | 0 |
+| vs16 | `POOL_BLOCK_MB=16` | 8,706 | 716 | 13.5 | 0 |
+
+16 MiB blocks are what gives the card back 430-650 MB (fullest-first alone gives nothing in four minutes); the frame
+rate of the pool runs averages 13.2 against 14.1, within today's spread but on one side of it. Left off by default; an
+option for long sessions, where the card filling to its budget held textures back (the user's 45-minute session).
+
+### 2026-11-30 17:13 EST: which upscaler for Series S with ray tracing
+
+| Run (4 min, recorded) | Upscaler | Rendered fps | Shown fps | Big artifacts |
+|---|---|---|---|---|
+| r0 | the console's FSR (stock, translated) | 11.6 | 11.7 | - |
+| r1 | PC FSR 3.1 quality (`VICTORY_FSR_PROVIDER=3`) + frame generation | 12.8 | 23.1 | 0 |
+| vb2 | PC FSR 4 quality + frame generation (the user's launcher preset 6 with ray tracing on) | 14.1 | 25.3 | 0 |
+
+The PC upscaler is ~20% faster than the console's translated one with ray tracing too, and FSR 4 is not slower than 3.1
+here: the user's setting is the best of these. The structure builder's switches (`VICTORY_BVH_FAST`, `_HALF`,
+`_UNIFORM`, `_PAGE`) were measured before (runs 137-150) and are not worth another round.
+
+### 2026-11-30 17:29 EST: fewer lists: preludes in a front list (`VICTORY_PRELUDE_FRONT`), tried and left off
+
+`HostList::prelude` is now planned (`prelude_plan`) and recorded (`record_preludes`) apart. With
+`VICTORY_PRELUDE_FRONT=1` (off) the preludes of a submission's lists that touch no texture an earlier list of the same
+submission names, and have no aliasing barrier, are recorded together in one list in front of the submission's first
+list (zivyn's `PRELUDE_FOLD` idea, written anew); the others keep a list of their own. Plans are made in submission
+order as before, so every texture moves from where the lists before it left it.
+
+pf1 (Series S with ray tracing, FSR 4 quality + frame generation, recorded): of 78 preludes a frame, 26 went to the front
+(in 15 front lists), 51 stayed: ~11 lists a frame fewer. 12.9 rendered fps against 14.1 (vb2); the recording clean but
+for the start-up flash. Most preludes move a texture an earlier list of the submission named, so they cannot go ahead,
+and 11 lists fewer made no difference: the lists' number is not what holds the card here. Left off.
+
+(The first try of pf1 ended 10 s in, in OBS's game-capture hook, `graphics-hook64.dll`, called from frame
+generation's present: OBS, not this change; as run mx1.)
+
+### 2026-11-30 17:55 EST: where the card's time goes on Series S with ray tracing, by program (gs1, gs2), and why
+
+`VICTORY_GPU_TIMING=1` with `VICTORY_D3D12_DRED=1` sums commands by pipeline only on the plain submission path:
+with `VICTORY_ASYNC_SUBMIT` (on) the title's lists go another way and nothing is noted (gs1: 2 commands a frame).
+`VICTORY_ASYNC_SUBMIT=0` (gs2): the title's commands take 57.7 ms of the card a frame (indirect 39.7 ms in 5,541,
+dispatches 12.0 in 1,510, mesh 2.7, draws 1.7, our alias copies 1.3 in 92). 953 full waits a frame for its barrier
+groups. Names from `victory shader-info -v` (the containers carry them):
+
+| Program | ms a frame | Host VGPRs | Loops (RGA, gfx1031) | Console lane ops (census) |
+|---|---|---|---|---|
+| sr_tracing CS_RaytraceVBuffer_RayBinning (6d7fe7745ab9c6d8) | 6.78 (3 a frame) | 128 | 279 | 87 |
+| indirect_diffuse_lighting CS_ScreenProbes_TraceRays_BVH (f22a76fcb967ee59) | 6.47 | 112 | 125 | 4 |
+| indirect_light_probes CS_IrradianceCache_GatherVBuffer (b58eb3ca6ee46427) | 4.23 | 112 | 240 | 44 |
+| indirect_light_probes CS_Primary_GatherVBuffer (3592426e3e9142d8) | 3.41 | 112 | 229 | 46 |
+| scattering_transmittance CS_Gather_Classified_3 (915ed81ea580a276) | 2.02 | 256 (3 KB scratch) | 0 | 28 |
+| indirect_light_probes CS_GatherAlphaVBuffer (36f04a4ed0ad1d9b) | 1.70 | 112 | 130 | 26 |
+
+The loops are waterfalls over per-lane descriptors, and they are the translation's: RaytraceVBuffer's DXIL has 258
+non-uniform `createHandleFromHeap` of 334 (785 raw loads), each one title memory by address: the directory's entry
+of the page, a fault note if it is missing, the copy's view at `USER_MEMORY_BASE` + its number, chosen per lane. The
+console reads the same memory by a flat address. `VICTORY_BVH_FAST` gave only the node reads a wave-uniform path
+(run 150: TraceRays 9.42 -> 8.53 ms, the others up). The four ray-tracing programs above are 20.9 ms of the 57.7.
+
+The way out that keeps one copy of the bytes: one reserved buffer whose 64 KiB tiles are mapped
+(`UpdateTileMappings`) onto the card memory of every copy that holds by-address pages (the arenas and the title
+buffers' copies, placed in heaps of ours), so that a page's directory entry is an offset in that one buffer and every
+read by address goes through one uniform view: no waterfall. Pages are 64 KiB already, a tile's size. Not for heaps
+opened on title memory (`inplace.rs`: tile mappings into those remove the device).
+
+### 2026-11-30 20:09 EST: one buffer for title memory by address (`VICTORY_MEMORY_ONE`), and the fork state cache (`VICTORY_STATE_CACHE`)
+
+**One buffer** (new `crates/victory-gpu/src/one.rs`; `lower.rs` `memory_one`; off by default, keyed in the shader
+cache only when on). Every card copy (arenas, windows, title buffers' copies) lies in one buffer and a directory
+entry's place is its place there, so a read by address takes one uniform view (the run's first slot) instead of a
+per-lane slot. Card test `tiles::tests::one_buffer_on_the_card` (6700 XT: tiled resources tier 4): a reserved
+buffer of 4095 MiB with one raw view of 2^30-2^14 elements, reads at its top tiles right, an unmapped tile and past
+the end zeros, a write through it seen in the placed copy. RGA, gfx1031, waterfall loops: RaytraceVBuffer 279 -> 30,
+TraceRays 125 -> 0, IrradianceCache Gather 240 -> 11, Primary Gather 229 -> 0, GatherAlpha 130 -> 19 (VGPRs 128 -> 141
+in RaytraceVBuffer). 3,480 copies, 1.5 GB, none refused a number.
+
+- Mode 1 (`=1`): a reserved buffer, each copy placed in a heap of its own whose tiles are mapped into it (18-28 us a
+  mapping). Needs a guard tile either side of each copy: a page's place may lie before its copy's start (a copy
+  starting inside the page) or run past its end, which the copy's own view read as zeros; without them the ray walks
+  read neighbours' bytes (go1: 145 pages a frame with no copy).
+- Mode 2 (`=2`, `VICTORY_MEMORY_ONE_MB`): one heap, every copy placed in it, a buffer over all of it. No tiles.
+- Per-command timing (`ASYNC_SUBMIT=0`) is no measure here: two baselines of the same build gave 56.2 (gs2) and 73.7
+  ms (gs3) of the title's commands a frame, the ray-tracing programs 1.5-2.5x apart.
+- Fps, Series S RT, FSR 4 quality + FG, back to back (rendered / displayed): baseline fa 14.4 / 25.6, fd 15.0 / 27.9;
+  mode 1 fc 13.2 / 23.3; mode 2 at 3072 MB fb 7.1 / 13.9 (card 9.9 of 11.5 GB, textures held 2.7 GB against 3.3);
+  mode 2 at 2048 MB with one guard tile fe 14.4 / 25.3, but 801 frames of A-B-A flicker against ~50-70 (the character
+  and the table going dark for a frame: reads of stale bytes in the shared guard).
+- So the loops were not the cost: a wave's lanes nearly always name the same copy, and the loop runs once (as runs
+  137 and 150 found for the node reads). With tiles (mode 1) the card is ~10% slower at the same memory (64 KiB
+  mappings against an allocation's large pages, most likely). Kept, off.
+
+**State cache** (port of ReZOnGithub/VIctory-lap a0f4bf8ae, from ProjectLeonida/mandy `rootcache.rs`; 3 of 21 hunks
+placed by hand; `VICTORY_STATE_CACHE=1`, off here; new log line "state cache, left out of all asked"). It leaves out
+~25% of the calls (root SRVs 74%, index buffers 81%, root constants 2%, tables 6%). In-run A/B (`VICTORY_AB=30,
+VICTORY_STATE_CACHE`, run sh, the same scene): off 64.2 / 63.5 / 62.1 ms a frame, on 63.4 / 63.9 / 63.6: no change,
+the card is the limit (99%). A separate run (sg) 13.2 rendered fps was run-to-run spread. Kept, off.
+
+Also checked this round: MahanYTT 15cb92b2b (texture pool room under pressure: our pool is another allocator),
+ReZ 7ef511af6 (DirectStorage workers: not measured there). Web: a UAV barrier between dispatches drains the queue on
+AMD (GDC 2019 "Breaking Down Barriers"); nothing to drop found before (`BUFFER_BARRIER_SKIP`).
+
+### 2026-11-30 21:04 EST: movement runs (pad scripts), where moving frames go, and four CPU-side switches outdoors
+
+**Pad scripts** (port of el1xr's `pad_script.rs`, GPL-3.0; `crates/victory-hle/src/modules/gameinput/pad_script.rs`,
+applied to the merged pad in `State::poll`; 5 tests pass): `VICTORY_PAD_SCRIPT=<input>@<start_s>+<hold_s>,...`
+(seconds since input started; separate entries with commas: `trial-amd.ps1` splits its settings at `;`). On Series S
+the save is at Jason's TV in control from ~85 s. Through the house and out of the deck door ("Y OPEN"):
+`LY+@85+6,RX+@91+1.5,LY+@93+10,RX-@103+1.5,LY+@105+22,Y@127.5+0.3,LY+@130+50,A@132+46,RX+@180+0.6,LY+@181+60,A@182+56`.
+Spin on the deck: `...,Y@127.5+0.3,LY+@130+12,A@131+11,RX=0.4@144+170`. Scratchpad `pacing_mv.py` measures from the
+door on, `ab.py` groups `VICTORY_AB` phases, `series.py` follows the per-frame lines.
+
+- The same script does not take the same path (timing at the door): outdoors 10.0 (mv3), 13.4 (mv4), 17.6 (mv5) rendered
+  fps; mv3 had 14 frames over 250 ms (worst 423), mv4 and mv5 none. It is the view: facing the neighbours' houses and
+  trees the card is 65-90% busy, facing the water 97-98%.
+- Facing the houses (mv3 against mv2 indoors): list calls 52k against 43k a frame, our recording threads 286 against
+  237 ms, the submitting thread worked 85 against 69 ms, the title's threads waited 12 against 2.4 ms at presents, the
+  card idle 19 against 1.4 ms (5 of it behind the submitting thread, the rest before the title submitted). Hitches
+  come with frames where the title takes 20 ms from a present to its first list call (5-8 otherwise). Compiles are not
+  it: every translation and host pipeline was made in the first minute.
+- In-run A/B (`VICTORY_AB`), each neutral within the spread of phases (one setting's phases range 70-100 ms as the view
+  turns): `VICTORY_STATE_CACHE` while circling (on 61.5 / off 62.1 ms), `VICTORY_LANE_CORE` and `VICTORY_ASK_SPREAD`
+  while spinning (73.7 / 75.6 / none 78.8 ms; again 78.9 against 83.5), and new `VICTORY_DSTORAGE_FEW` (parks all but
+  `VICTORY_DSTORAGE_FEW_N`=4 of the 20 DirectStorage workers; port of ReZ 7ef511af6 `VICTORY_DSTORAGE_WORKERS` too):
+  75.5 against 83.5. `victory_gpu::ab_bit`/`ab_on` let other crates flip with `VICTORY_AB`.
+- Next for moving frames: a fixed view (a teleport or a camera held on the houses) so a setting is not measured
+  against the view; then the submitting thread's 85 ms and the title's late frame starts there.
+
+### 2026-11-30 21:21 EST: residency waits for textures only (`VICTORY_WAIT_RESIDENT=textures`), fork pass
+
+From upstream PR #4644 (isgti07-hub, via CubeB/paradise-fork fd0503de6), written anew here (that tree's `ahead.rs`
+buffer store is not in ours): `host.rs` `wait_resident_buffers`, `not_resident_buffer`, `resident_buffer`,
+`mapped_at_buffer`, used by `upload_buffer`, `shared_buffer`, `mapped_card_buffer`, `uav_buffer`, the buffer heaps
+of `suballoc.rs` and `one.rs`. With `=textures` a new plain buffer is made resident by the system with no
+`MakeResident` and no wait for its mapping (only lists made after it name it, and the system's mapping runs ahead of
+them); textures and their blocks are still waited for (a slot that shows one may be read by lists already sent: the
+device losses of 2026-11-25). Unset or `1`: as before; `0`: no waits at all.
+
+- Waits in a 4-minute movement run: 10,200 / 11,400 (mv4, mv5; 1.24 / 1.16 s, longest 3.7 / 14.6 ms) against 600
+  (mvr1, 70 ms, longest 3.2 ms). Stable; its recording clean (the flagged flashes are the loading screen's).
+- Fps: the movement route went its own way again (into the water); outdoors 17.0 rendered fps, within the baselines'
+  10.0-17.6. The standing profile (wr1) 15.0 against 14.4 / 15.0 (fa, fd): the card is the limit there.
+- Kept a switch, not the launcher's default yet: the gain is the time new buffers no longer block a frame's thread
+  while a scene streams, which needs a fixed outdoor test to show in fps, and more runs before it is trusted.
+
+Fork pass: also new and not ported this round: CubeB 38c0b7ba4 (DirectStorage workers a quarter of the cores at
+normal priority when none are free of the frame's; ours start one per logical processor), 101Leafy 25ac4c695 (the
+drawing queue at high priority and the process in the card's high class; `VICTORY_QUEUE_HIGH`, `VICTORY_GPU_PRIO`),
+CubeB 82e1559d4 (the write-watch snapshot cached per generation), el1xr 614c11461 (fps measures pinned to noon, a
+frozen clock and a heading: the fixed view this tree's movement runs need). Web: no published cost of GetWriteWatch
+over large regions; resetting with `WRITE_WATCH_FLAG_RESET` in the same call is the documented cheap path.
+
+### 2026-11-30 22:14 EST: the game first on the card (`VICTORY_QUEUE_HIGH`, `VICTORY_GPU_PRIO`, now on), and the other fork ports
+
+From 101Leafy/victory-leafy 25ac4c695 (`host/prio.rs`): the drawing queue at high priority and the process in
+the high class of the card's scheduler (`D3DKMTSetProcessSchedulingPriorityClass`, class 4; status 0, no admin).
+Series S, ray tracing, FSR 4 quality + frame generation, every run recorded with OBS (AMF encoder, game capture),
+each from the same save (restored before each run): gp0 off 12.8 rendered fps (>100 ms 256), gp1 on 14.6 (70),
+gp2 on 15.7 (38), gp3 off 13.2 (123); displayed 26.2 / 28.8 on against 22.5 off. OBS kept more frames with it
+on (3,187 / 3,406 game frames in the recording against 1,805 / 2,362). The A-B-A flicker counts (715 / 834) are
+the intro movie's title cards in both. Made the default (`=0` / `=normal` off).
+
+Also ported this round, off by default: `VICTORY_DSTORAGE_QUARTER=1` (CubeB 38c0b7ba4 / upstream #4639: a quarter
+of the logical processors as DirectStorage workers, 2-8; 5 here instead of 20; not measured yet on a fixed view).
+Not ported: CubeB 82e1559d4 (upstream #4532, the write-watch snapshot cached per generation: this tree has no such
+snapshot step; 5 of 8 hunks fail), el1xr 614c11461 (noon, a frozen clock and a heading pinned through its mod
+menu's native calls, ~1 MB of code; the way to a fixed view for movement runs, a project of its own).
+
+The movement runs moved the save: the game autosaves, and its one kept version now has Jason by the water outside
+the house (from 21:54). Backed up to `I:\Claude\save-backups\2026-11-30-2156-outdoor`; scratchpad
+`restore-save.sh` puts it back before a run so runs start at one spot. Runs before gp0 started at the TV.

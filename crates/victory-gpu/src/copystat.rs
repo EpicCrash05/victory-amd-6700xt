@@ -842,6 +842,46 @@ fn log_memory() {
         }
     }
     crate::descriptor::shape_census_line();
+    // The state cache (`VICTORY_STATE_CACHE`): calls recorded and left out since the last line.
+    {
+        let (issued, skipped) = crate::rootcache::take();
+        if skipped.iter().sum::<u64>() + issued.iter().sum::<u64>() > 0 {
+            let parts: Vec<String> = crate::rootcache::KINDS
+                .iter()
+                .enumerate()
+                .map(|(i, k)| format!("{k} {}/{}", skipped[i], issued[i] + skipped[i]))
+                .collect();
+            tracing::info!("state cache, left out of all asked: {}", parts.join(", "));
+        }
+    }
+    // The card's memory by what holds it, as the stats panel splits it (F3), and the texture pool's
+    // blocks against what its textures hold (room in blocks no texture takes).
+    {
+        let all_tex = crate::resource::HOST_TEXTURES[1].load(Relaxed);
+        let filled_tex = crate::resource::KINDS[1].load(Relaxed);
+        let targets = all_tex.saturating_sub(filled_tex);
+        let pool_blocks = crate::pool::memory()[0] << 20;
+        let room = crate::pool::texture_room();
+        let tiles = crate::tiles::given_total();
+        let textures = filled_tex.max(pool_blocks) + tiles;
+        let [buffers, bvh] = crate::shadow::vram_breakdown();
+        let used = card[1];
+        let other = used.saturating_sub(targets + textures + buffers + bvh);
+        tracing::info!(
+            "the card's memory by what holds it: {:.0} MB in use of {:.0}: render targets and written textures {:.0},              textures the title fills {:.0} (pool blocks {:.0}, of which no texture holds {:.0}; filled {:.0}; tiles {:.0}),              copies of buffers and windows {:.0}, ray-tracing arenas {:.0}, other (driver, swap chain, upscaler,              scratch, heaps) {:.0}",
+            mb(used),
+            mb(card[0]),
+            mb(targets),
+            mb(textures),
+            mb(pool_blocks),
+            mb(room),
+            mb(filled_tex),
+            mb(tiles),
+            mb(buffers),
+            mb(bvh),
+            mb(other),
+        );
+    }
     let kept = crate::pipeline::kept();
     tracing::info!(
         "memory kept beside the lines below: {} shader containers {:.0} MB, {} translations \
