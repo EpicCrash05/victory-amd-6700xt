@@ -515,6 +515,28 @@ pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> Stri
 
 /// The pipeline named `name`: loaded from the library by `load` if it is
 /// there with the same description, else made by `create` and stored.
+/// Library loads by time (for whether the driver compiles again what the library names): under 2 ms, under 10 ms,
+/// 10 ms or more; the microseconds of all; the longest in microseconds.
+static LOAD_TIMES: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+fn load_timed(us: u64) {
+    let slot = if us < 2_000 { 0 } else if us < 10_000 { 1 } else { 2 };
+    let n = LOAD_TIMES[slot].fetch_add(1, Ordering::Relaxed) + 1;
+    LOAD_TIMES[3].fetch_add(us, Ordering::Relaxed);
+    LOAD_TIMES[4].fetch_max(us, Ordering::Relaxed);
+    let all = LOAD_TIMES[0].load(Ordering::Relaxed) + LOAD_TIMES[1].load(Ordering::Relaxed) + LOAD_TIMES[2].load(Ordering::Relaxed);
+    if all.is_multiple_of(500) || (slot == 2 && n.is_power_of_two()) {
+        tracing::info!(
+            under_2ms = LOAD_TIMES[0].load(Ordering::Relaxed),
+            under_10ms = LOAD_TIMES[1].load(Ordering::Relaxed),
+            slower = LOAD_TIMES[2].load(Ordering::Relaxed),
+            total_ms = LOAD_TIMES[3].load(Ordering::Relaxed) / 1000,
+            longest_ms = LOAD_TIMES[4].load(Ordering::Relaxed) / 1000,
+            "pipeline library loads by time since the start"
+        );
+    }
+}
+
 pub(crate) fn pipeline(
     name: &str,
     load: impl FnOnce(&ID3D12PipelineLibrary1, PCWSTR) -> windows::core::Result<ID3D12PipelineState>,
@@ -544,6 +566,7 @@ pub(crate) fn pipeline(
     let refused = match loaded {
         Ok(pso) => {
             LOADED.fetch_add(1, Ordering::Relaxed);
+            load_timed(began.elapsed().as_micros() as u64);
             crate::host::trail(|| {
                 let label = LABEL.with(|l| l.borrow().clone());
                 format!("pipeline library: loaded {label} in {:.1} ms", began.elapsed().as_secs_f64() * 1e3)

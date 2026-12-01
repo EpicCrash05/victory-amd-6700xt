@@ -1710,3 +1710,15 @@ traffic between the PC's memory and the card.
 - Research (write-watch cost): a protection downgrade (read-write to read-only) costs a TLB shootdown on every
   core running the process's threads, more with more threads; promotion does not. `protect_here` already guards
   runs of blocks in one call; only `protect_alias` goes block by block.
+
+## foxhound's fixed sampler order: not needed on AMD (2026-12-01, 13:20 US Eastern)
+
+readmet3xt-lab/foxhound (an NVIDIA fork) makes every static sampler in one fixed order in every process
+(`VICTORY_SAMPLER_ORDER`): NVIDIA's driver places static samplers in a table by the order a process first makes
+them, and its disk cache missed pipelines whenever that order changed, so every start recompiled (3-9 fps for 30 s
+of a first scene there). Measured here first, with a new count of library loads by time
+(`pipeline library loads by time since the start`): two starts in a row (so1, so2) loaded ~3,500 pipelines each,
+2,946 / 2,973 of the first 3,000 under 2 ms, 14 / 2 over 10 ms, 1.6 / 1.4 s in all, the longest 22 / 13 ms. The
+AMD driver finds them all: nothing to win; not ported. foxhound's other changes for any card are here already
+(`VICTORY_BURY_THREAD`, the fault handler's cached protection) or fix a path this tree does not have
+(`VICTORY_PLANE_SAME`).
