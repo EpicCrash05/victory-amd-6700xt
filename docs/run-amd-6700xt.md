@@ -1672,3 +1672,20 @@ the world has drawn 120 frames (e2bf3ae39; `VICTORY_TEXTURE_STAGE_MS=<n>` fixes 
 batch buffers (64448a1d9). A-B-B-A here: 21.7 / 22.1 (250 ms) / 21.9 (250 ms) / 22.7: even outdoors; ReZ measured
 -3 ms median indoors. Kept as ReZ ships them. Research (texture let-go): per-frame limits that spread the work
 (WebRender keeps what the last frame used and evicts a few a frame) agree with ReZ's cap.
+
+## After the split: what is left going up, and what holds the frame (2026-12-01, 12:01 US Eastern)
+
+The 49 MB a frame of "copies" on the frame line is the lengths of the ranges refreshed and copied, not the
+bytes sent. The census (`VICTORY_WC_STATS=1`, new lines) splits it: about 30 MB of refreshes of host copies
+(the default copy path took 86% of its 4 KiB pieces unchanged: 342 MB the same against 53 MB changed per 5 s,
+run st2), 9 MB of batched fills (about 17,500 a frame), 0.1 MB of placed copies and 40 KB of the title's buffer
+copies, the latter 1.2 ms a frame with the batch flushes in front of them (st1).
+
+`VICTORY_SEND_CHANGED=1` (dwords that changed only; off since upstream's tile1-0): 22.3 fps, picture right in five
+frames, frames over 100 ms 24 against 9-15 (sc1). No gain; stays off (it cannot see a same-value write).
+
+Timeline of 8 frames at 150 s (`VICTORY_TIMELINE`, run tl1): the card runs 38.0 ms of each 41.4 ms frame
+(18.8 submissions, 3.4 ms idle between them, of which 0.5 ms waits for our list steps). The chain back through
+the frames is mostly the title's own threads (outside our spans) and the card. With the copy-back gone, plain
+Series S is held by the card: what is left for frame rate is the card's time (the title's shaders), not the
+traffic between the PC's memory and the card.

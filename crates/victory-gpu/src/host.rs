@@ -9480,6 +9480,7 @@ impl HostList {
                         batch.fills.push((dst, src, len));
                         bytes += len as u64;
                         crate::wc::up(src, len as u64);
+                        crate::wc::step(2, len as u64, 0);
                         continue;
                     }
                     let started = std::time::Instant::now();
@@ -9575,6 +9576,15 @@ impl HostList {
             };
             us += started.elapsed();
             bytes += copied as u64;
+            crate::wc::step(
+                match step {
+                    Step::Copy(..) => 0,
+                    Step::Fill(..) => 1,
+                    _ => 3,
+                },
+                copied as u64,
+                started.elapsed().as_micros() as u64,
+            );
             if crate::wc::on() {
                 let at = match step {
                     &Step::Copy(dst, ..) => dst,

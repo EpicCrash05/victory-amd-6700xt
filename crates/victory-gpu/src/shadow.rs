@@ -5037,6 +5037,23 @@ impl Shadow {
                 crate::host::upcheck::note(self.id, a, &was, &self.card_held(a, b - a));
             });
         } else {
+            // (Census, `VICTORY_WC_STATS=1`: how much of what a refresh takes is what the copy held already.)
+            if crate::wc::stats() && self.card.is_some() && from < to {
+                thread_local! {
+                    static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+                }
+                TITLE.with_borrow_mut(|title| {
+                    title.resize(to - from, 0);
+                    crate::host::copy_mapped(title.as_mut_ptr(), from as *const u8, to - from, false);
+                    // SAFETY: inside the mapping, as above; read only.
+                    let held = unsafe { std::slice::from_raw_parts(at, to - from) };
+                    let (mut same, mut new) = (0u64, 0u64);
+                    for (t, h) in title.chunks(4096).zip(held.chunks(4096)) {
+                        if t == h { same += t.len() as u64 } else { new += t.len() as u64 }
+                    }
+                    crate::wc::refreshed(same, new);
+                });
+            }
             crate::host::copy_mapped(at, from as *const u8, to - from, false);
         }
         // After the bytes are in: a snapshot taken meanwhile is not current.

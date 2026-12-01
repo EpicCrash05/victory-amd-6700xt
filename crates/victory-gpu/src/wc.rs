@@ -41,8 +41,17 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| stats() || skip_back())
 }
 
+/// Bytes refreshes took into copies in the card's memory, by 4 KiB pieces: the same as the copy held, changed.
+static REFRESHED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// A refresh took `same` bytes the copy held already and `new` changed ones.
+pub(crate) fn refreshed(same: u64, new: u64) {
+    REFRESHED[0].fetch_add(same, Ordering::Relaxed);
+    REFRESHED[1].fetch_add(new, Ordering::Relaxed);
+}
+
 /// The census's counting and lines (`VICTORY_WC_STATS=1`).
-fn stats() -> bool {
+pub(crate) fn stats() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_WC_STATS").is_some_and(|v| v == "1"))
 }
@@ -177,6 +186,19 @@ pub(crate) fn up(address: usize, bytes: u64) {
     }
 }
 
+/// The submitting thread's copies of title memory for the title's own steps, by kind (0 copies, 1 fills on the
+/// CPU, 2 fills batched, 3 placed copies): count, bytes, microseconds.
+static STEPS: [[AtomicU64; 3]; 4] = [const { [const { AtomicU64::new(0) }; 3] }; 4];
+
+/// A step of kind `kind` ([`STEPS`]) copied `bytes` in `us`.
+pub(crate) fn step(kind: usize, bytes: u64, us: u64) {
+    if stats() {
+        STEPS[kind][0].fetch_add(1, Ordering::Relaxed);
+        STEPS[kind][1].fetch_add(bytes, Ordering::Relaxed);
+        STEPS[kind][2].fetch_add(us, Ordering::Relaxed);
+    }
+}
+
 /// Of [`BACK`]'s unknown kind, by the address's 4 GiB region (`address >> 32`): bytes, and the
 /// lowest address seen there (for asking the system what that memory is).
 static BACK_REGION: std::sync::Mutex<BTreeMap<usize, (u64, usize)>> = std::sync::Mutex::new(BTreeMap::new());
@@ -261,6 +283,20 @@ pub(crate) fn log(sample: Sample) {
             format!("{region:#x}_0000_0000: {:.1} MB, lowest {low:#x} ({})", *bytes as f64 / 1e6, what_is(*low))
         })
         .collect();
+    let names = ["copies", "fills on the CPU", "fills batched", "placed copies"];
+    let steps: Vec<String> = (0..4)
+        .map(|k| {
+            let [n, b, us] = [0, 1, 2].map(|i| STEPS[k][i].swap(0, Ordering::Relaxed));
+            format!("{} {n} ({:.1} MB, {:.1} ms)", names[k], b as f64 / 1e6, us as f64 / 1e3)
+        })
+        .collect();
+    tracing::info!("the title's steps done by the CPU since the last line: {}", steps.join(", "));
+    let [same, new] = [0, 1].map(|i| REFRESHED[i].swap(0, Ordering::Relaxed));
+    tracing::info!(
+        same_mb = same as f64 / 1e6,
+        changed_mb = new as f64 / 1e6,
+        "refreshes into copies in the card's memory since the last line, by 4 KiB pieces: held already, changed"
+    );
     if !regions.is_empty() {
         tracing::info!("copied back into memory of unknown kind since the last line, by region: {}", regions.join(", "));
     }
