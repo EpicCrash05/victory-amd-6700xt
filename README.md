@@ -77,6 +77,22 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-01 (last updated 02:35 US Eastern)
+
+- **Fewer waits before small copies (+7%, steadier frames).** The game copies a
+  few hundred bytes of constants into memory our bookkeeping thought the GPU
+  was still writing, so the copy and the fill reading it waited for every
+  submission in flight; the GPU sat idle 19 ms a frame. Bytes no shader has
+  written for 600 frames are now treated as the game's own, and small upload
+  buffers come from blocks made once (both from ReZ's fork). Plain Series S
+  (no RT, no FSR, no frame generation), both orders: 18.4 and 17.8 -> 19.8 and
+  19.0 rendered fps, frames over 50 ms 45-53% -> 30-40%, the GPU idle 2.7 ms a
+  frame. `VICTORY_PLACED_TITLE=0`, `VICTORY_FILL_TITLE=0`,
+  `VICTORY_SMALL_BUFFER_POOL=0` turn them off.
+- **Tested overnight and left off:** frame pacing (`VICTORY_FRAME_PACE`, -4%),
+  more memory in resizable-BAR VRAM (`VICTORY_SEND_BAR`, `VICTORY_WINDOWS_BAR_MB`,
+  new `VICTORY_SCRATCH_BAR`: no gain or worse), bundles of earlier switches.
+
 ### 2026-11-30 (last updated 22:14 US Eastern)
 
 - **The game gets the graphics card first (+16% while recording).** Windows

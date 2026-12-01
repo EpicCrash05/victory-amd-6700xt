@@ -1506,3 +1506,107 @@ menu's native calls, ~1 MB of code; the way to a fixed view for movement runs, a
 The movement runs moved the save: the game autosaves, and its one kept version now has Jason by the water outside
 the house (from 21:54). Backed up to `I:\Claude\save-backups\2026-11-30-2156-outdoor`; scratchpad
 `restore-save.sh` puts it back before a run so runs start at one spot. Runs before gp0 started at the TV.
+
+### 2026-11-30 22:48 EST: the user's 13-minute night drive (Series S, ray tracing off, FSR 4 ultra performance + frame generation)
+
+Recording 22-30-08 and run-20261130-223025: GPU priority on (class 4), stable, ended by the user. Rendered fps 20-30
+(21-24 driving into the city, 28-30 elsewhere); frames over 100 ms 124 of 19,291 (0.6 %), 36 over 250 ms (up to 724
+ms), most of them between 8 and 13 minutes in, driving into the city. Each of the worst 5-s windows (03:40:48, six over
+250 ms; 03:41:19, four) is a burst of new shaders translated and 6-8 host pipelines made; windows with one pipeline
+had none. A frame waits up to `VICTORY_PIPELINE_WAIT_MS` (500 by default; F1 "WAIT FOR NEW SHADERS") for a pipeline
+being made. 60 new pipelines went into the library at the end, so the same roads should hitch less next time. Car
+headlights and tail lights shown at night (the missing headlights the user saw were with ray tracing on). Residency
+waits 29,000 / 3.2 s in the session (`VICTORY_WAIT_RESIDENT=textures` would take most of them away). The recording's
+one large flash is the loading screen; the small ones in play are camera cuts.
+
+### 2026-11-30 23:13 EST: how long a frame waits for a pipeline being made (`VICTORY_PIPELINE_WAIT_MS`), cold
+
+The user's mode (Series S, ray tracing off, FSR 4 ultra performance + frame generation), from their latest save (it loads at the house, at night),
+the pipeline library emptied before each run (the translations and the driver's own cache warm), recorded:
+
+| Run | Wait | Rendered fps | Frames > 100 ms | Worst after load (ms) | Draws dropped for a pipeline |
+|---|---|---|---|---|---|
+| wd500 | 500 (default) | 24.2 | 44 | 495, 436 | 172 |
+| wd100 | 100 | 24.5 | 18 | 361, 337 | 283 |
+| wd30 | 30 | 24.1 | 14 | 350, 274 | 332 |
+
+Each has 3-4 frames over 250 ms, the loading ones among them. The recordings show nothing more at 30 than at 500 (the
+one large flash is the loading screen's). Set to 30 in the user's `victory-settings.txt` at their request ("100 ms or
+shorter if it works"); the user's library and save were put back after the runs (backups in `I:\Claude\save-backups`).
+
+### 2026-12-01 01:49 EST: overnight: frame pacing, ReBAR, bundles of switches, where plain Series S spends its frame
+
+All from the user's save (it loads at the house at night; `restore-save.sh` puts it back before each run), a steady
+camera turn from 85 s (`VICTORY_PAD_SCRIPT=RX=0.4@85+175`), `VICTORY_PIPELINE_WAIT_MS=30` (the user's setting now).
+
+User's mode then (Series S, no RT, FSR 4 ultra performance + frame generation), recorded:
+
+| Run | Change | Rendered fps | Frames > 50 ms |
+|---|---|---|---|
+| pc0 | baseline | 24.4 | 7.9 % |
+| pc1 | `VICTORY_FRAME_PACE=auto` (new, port of 101Leafy ed24da575 / NV #3851, `pacer.rs`) | 23.5 | 11.5 % (>100 ms 15 -> 9) |
+| sb1 | `VICTORY_SEND_BAR=1` (ReBAR is on: "card memory the CPU maps supported=true") | 23.4 | 13.3 % |
+| wb1 | `VICTORY_WINDOWS_BAR_MB=1024` (the PC's memory shared with the card 7.0 -> 6.0 GB) | 22.8 | 17.9 % |
+| sc1 | new `VICTORY_SCRATCH_BAR=1` (lists' scratch chunks in CPU-mapped card memory) | 24.4 | 8.7 % |
+| b1 | WAIT_RESIDENT=textures + DSTORAGE_QUARTER + STATE_CACHE + LANE_CORE + ASK_SPREAD + ASK_EARLY=2 + PRELUDE_FRONT | 23.6 | 12.0 % |
+| b2 | SCRATCH_BAR + SEND_BAR + WINDOWS_BAR_MB=512 + RESIDENCY_HIGH + MERGE_CARD_COPIES=0 | ~14 | |
+
+The pacer held presents to a 43-46 ms target (1.5-3.6 s of every 5 s held back). Writing over the BAR costs the CPU
+more than the card saves in copies. Nothing of these is made a default.
+
+Plain Series S (no RT, no FSR, no frame generation; the user's choice from now on): base0 20.1 rendered fps, the card
+156 W of 280 at 2.76 GHz. Timeline (10 frames, 50.3 ms each): the card runs submissions 41.4 ms a frame and is idle 8.9
+(mostly behind the submitting thread's steps); the chain through the frames is the card 17 ms, the title's two
+threads 12.5, the submitting thread 9.2, the relay 4.4. Card time by command (gt2, 36.7 ms): 7,470 indirect commands
+18.3 ms, no program over 3 ms; the four heaviest compute programs spill (RGA, gfx1031): Gather_Classified_3 256 VGPRs
++ 3.1 KB scratch (console 144), Gather_Classified_2 256 + 2.5 KB (141), GatherRaymarchedLocalLights 256 + 3.5 KB
+(112), ScreenProbes_ActivateRays 256 + 5.5 KB and 19,766 spill instructions (49), together 7.9 ms; `VICTORY_SHADER_OPT`
+127 / default / 0 changes nothing there. `VICTORY_SKIP_WC_BACK=1` (sw1): copying back 12.5 -> 8.7 ms a frame, 20.1 fps
+the same: the card is the limit in this mode. Barriers: 982 groups a frame, 996 full waits (real dependencies, see
+runs 163-169). The game's 869 ms frame in base0 was the timeline starting; outside loading there were no long freezes.
+
+Not portable this round: CubeB cfb308eaa (particle light atlas as local waves: a folding this tree does not do on
+AMD), zivyn 5cb0f6c0d / baead3126 (a CPU lane for the title's compute queue; another lineage). Memory: Windows memory
+compression is on (370 MB compressed store); D3D12 has no buffer compression to ask for; the GPU-upload heap
+(ReBAR) is the one way for memory the CPU writes to live on the card, and every use of it measured here costs fps.
+Research notes: shadPS4's buffer cache (4 KiB page tracking, write protection, GPU mirror of guest memory; their note
+that mapping GPU memory into the guest address space would remove the tracking), yuzu's 4 KiB-aligned buffer cache,
+Ryujinx's modified-range lists: the same design as ours.
+
+### 2026-12-01 02:07 EST: every launcher preset on tonight's build (the user's save at night, camera turn, 4 min each, all stable)
+
+| Preset | Run | Rendered fps | Shown (FG) | Frames > 100 ms | GPU W / MHz | CPU % |
+|---|---|---|---|---|---|---|
+| 1 Series X 1440p, ray tracing | rx0 | 8.7 | 8.2 | 1,631 | 136 / 2773 | 35 |
+| 2 Series S, ray tracing | am2 | 13.1 | 13.0 | 69 | 137 / 2768 | 54 |
+| 3 Series X 1440p, no RT | am3 | 18.0 | 18.4 | 40 | 163 / 2759 | 63 |
+| 4 Series S, no RT (plain) | base0 | 20.1 | 20.8 | 30 | 156 / 2763 | 69 |
+| 5 Series X FSR 4 perf. + FG, no RT | am5 | 11.2 | 22.5 | 169 | 166 / 2760 | 48 |
+| 6 Series S FSR 4 quality + FG, no RT | am6 | 21.1 | 39.8 | 15 | 150 / 2765 | 72 |
+
+The card runs at its top clock in all of them at 136-166 W of 280: waiting (barriers, register-limited programs),
+not working flat out. The labels in `menu-amd.ps1` (~13, ~18, ~20, ~25, ~16, ~23 fps) were measured in other scenes.
+
+### 2026-12-01 02:35 EST: small copies and fills no longer wait for read-backs, small buffers in blocks (ReZ, on)
+
+Ports of ReZOnGithub/VIctory-lap def49934f (`VICTORY_PLACED_TITLE`: a copy of up to 64 KiB into bytes flights
+declare written, but that no shader wrote into for 600 frames, is the title's own; `VICTORY_FILL_TITLE` now on, mode
+2: a small fill from such bytes goes on without waiting; the copies' rule after ProjectLeonida/mandy) and 9e1132438
+(`VICTORY_SMALL_BUFFER_POOL`, `pool/small.rs`: upload and shared buffers up to 4 MiB placed in 64 MiB blocks made
+resident once, instead of a committed resource, MakeResident and a mapping wait each). One hunk of each placed by hand.
+All three on by default (`=0` gives the old behaviour); tests pass (pool::small 3, place 25).
+
+Plain Series S (no RT, no FSR, no frame generation), the user's save, camera turn, recorded, A-B-B-A:
+
+| Run | The three | Rendered fps | > 50 ms | > 100 ms | 10th percentile fps | Card idle (nothing of ours queued) |
+|---|---|---|---|---|---|---|
+| rz0 | off | 18.4 | 45.5 % | 58 | 15.6 | |
+| rz1 | on | 19.8 | 29.7 % | 38 | 17.8 | 2.7 ms a frame |
+| rz1b | on | 19.0 | 40.1 % | 46 | 17.4 | |
+| rz0b | off | 17.8 | 52.9 % | 71 | 15.8 | 18.9 ms a frame |
+
+The waits left the card without work; with them gone it is ~94 % fed. Recordings as clean as the old default's (the
+one large flash is the loading screen). Other new commits this round: ReZ 310447016 (buffer admission for small cards),
+558326912 (diagnostics), 179a2c457 (streaming workers measured, one per logical processor kept: as here); zivyn
+heap-walk and bake work (another lineage). Web (rotation: robust buffer access): nothing beyond the card test of
+2026-11-30 (descriptor views read zeros past their end on the 6700 XT; root views have no bounds).

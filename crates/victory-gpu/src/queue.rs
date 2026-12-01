@@ -964,6 +964,12 @@ extern "system" fn present(
         release_held(forces());
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    // `VICTORY_FRAME_PACE` (`crate::pacer`): this present waits for its turn here, before it goes
+    // to the line or the host; with `VICTORY_PACE_AT_PRESENT=1` it only notes its turn.
+    #[cfg(windows)]
+    crate::world_frame(crate::draw::drawn());
+    #[cfg(windows)]
+    crate::pacer::before_present(frame);
     if frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
         #[cfg(windows)]

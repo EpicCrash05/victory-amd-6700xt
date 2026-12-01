@@ -103,6 +103,10 @@ mod shadow;
 mod tiles;
 #[cfg(windows)]
 mod one;
+/// Even frame pacing (`VICTORY_FRAME_PACE`; from 101Leafy/victory-leafy ed24da575, NV #3851 by
+/// duckey-dev, GPL-3.0).
+#[cfg(windows)]
+mod pacer;
 pub mod signature;
 mod switch;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -167,6 +171,25 @@ pub fn frame_phase() -> u32 {
 /// Frames the title has begun (its frame waits that ended), for logs.
 pub fn frames_begun() -> u64 {
     frame::current()
+}
+
+/// When the first frame of 500 draws or more was presented: the world, past the menus and loading
+/// screens. The frame pacer (`pacer.rs`, `VICTORY_FRAME_PACE`) paces only from it.
+pub fn world_since() -> Option<std::time::Instant> {
+    WORLD_SINCE.get().copied()
+}
+
+static WORLD_SINCE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// At a present: the draws run on the host so far.
+#[cfg(windows)]
+pub(crate) fn world_frame(drawn: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let before = LAST.swap(drawn, Relaxed);
+    if WORLD_SINCE.get().is_none() && drawn.saturating_sub(before) >= 500 && WORLD_SINCE.set(std::time::Instant::now()).is_ok() {
+        tracing::info!(frames = frames_begun(), "the world: the first frame of 500 draws or more");
+    }
 }
 #[cfg(windows)]
 pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};

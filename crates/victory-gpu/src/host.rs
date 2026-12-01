@@ -2278,6 +2278,16 @@ fn scratch_pool() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_POOL").is_none_or(|v| v != "0"))
 }
 
+/// Whether lists' scratch chunks (the constants, corners and arguments the CPU writes once and the
+/// card reads with every draw that names them) lie in the card's memory the CPU maps (resizable BAR,
+/// `D3D12_HEAP_TYPE_GPU_UPLOAD`; `VICTORY_SCRATCH_BAR=1`, off by default). The CPU writes them the
+/// same way (write-combined, as the upload heap's), and the card reads them without crossing the bus;
+/// where the card cannot map them, as before. Nothing of ours reads them back.
+fn scratch_bar() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SCRATCH_BAR").is_some_and(|v| v == "1"))
+}
+
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
 struct Spare<T> {
@@ -2322,7 +2332,11 @@ fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
         ALIVE[5].fetch_add(1, Ordering::Relaxed);
         return Some(chunk);
     }
-    let (buffer, data) = host.upload_buffer(size)?;
+    let mapped = if scratch_bar() { host.mapped_card_buffer(size, false) } else { None };
+    let (buffer, data) = match mapped {
+        Some(made) => made,
+        None => host.upload_buffer(size)?,
+    };
     name(&buffer, || "list scratch".into());
     ALIVE[1].fetch_add(1, Ordering::Relaxed);
     ALIVE[2].fetch_add(size, Ordering::Relaxed);
@@ -2753,6 +2767,7 @@ fn pacing_tick() {
 
 /// With the frame line: how even the frames were since the last one.
 fn pacing_line() {
+    crate::pacer::line();
     let [frames, over50, over100, over250, longest] = [0, 1, 2, 3, 4].map(|i| PACING[i].swap(0, Ordering::Relaxed));
     if frames > 0 {
         tracing::info!(
@@ -3744,8 +3759,9 @@ fn late_blocked(runs: &[&HostList]) -> Option<usize> {
 
 /// Whether a small fill of upload memory, or copy of a title buffer, goes on without waiting for
 /// flights when the title itself wrote the memory since they were given it
-/// (`VICTORY_FILL_TITLE=1`), or only for the second reason below (`=2`); off
-/// by default.
+/// (`VICTORY_FILL_TITLE=1`), or only for the second reason below (`=2`, the
+/// default since copies at their place have the same rule,
+/// [`placed_is_titles`]; `=0`: every such step waits).
 ///
 /// Measured (`=2` against off, A/B by 10 s): with the title's threads
 /// submitting (run fills-ab3, standing) mean 88.8 ms a frame against 100.5;
@@ -3769,13 +3785,56 @@ fn late_blocked(runs: &[&HostList]) -> Option<usize> {
 /// What can go wrong: a constant a flight's shader really writes, in a
 /// block that the title (or an earlier flight's copy-back) also wrote, or
 /// for the first time, is read as it was before that flight.
+///
+/// [`placed_is_titles`] is the same for a copy at its place in a list.
+#[cfg(feature = "diagnostics")]
+pub(crate) static PLACED_TITLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether a copy at its place in a list (`place`) into bytes that flights
+/// in the air have declared written, but that no shader's write went into
+/// lately, is taken for the title's own: title memory takes it at
+/// submission, as with nothing in the air, and the steps of the submission
+/// that read its destination on the CPU do not wait for the flights (on
+/// unless `VICTORY_PLACED_TITLE=0`; in an A/B run that names it, as its
+/// phase says). It goes with [`fill_is_titles`]: that rule alone moved the
+/// wait from the fill to the copy. `declared`: whether a flight in the air declares the destination
+/// at all; where none does, nothing in the air can write it.
+///
+/// The title copies some hundred bytes of constants a frame into its ring,
+/// in the heap that skinning passes declare written as a whole, and fills a
+/// constant buffer from them in the same submission. The copy was left to
+/// the card alone, so the fill stood until every flight had landed: at
+/// Jason's house 2 to 10 ms a frame, some 40 ms at a time ("waits for a
+/// fill of upload memory ... a copy at its place in a list writes what it
+/// reads", run abj20).
+///
+/// What can go wrong: a flight in the air whose shader does write those
+/// bytes, for the first time in 600 frames, lands after the copy was
+/// taken: title memory holds its bytes, not the copy's, until this
+/// submission lands (the card has them in the right order all along).
+///
+/// From ProjectLeonida/mandy (`leonida-gpu/src/host.rs` and `host/place.rs`,
+/// `LEONIDA_PLACED_TITLE` with `LEONIDA_PLACED_UNDECLARED`; GPL-3.0), which
+/// measured 88.5 to 73.9 ms a frame with it at its test place. Here, at
+/// Jason's house with the camera turning, by phases of one run: this rule
+/// alone -0.21 +-1.87 ms (abj21, the fills still waiting); with it on, the
+/// fills' rule -1.83 +-1.22 ms median and -2.15 +-1.32 mean (abj22).
+fn placed_is_titles(dst: usize, len: usize, declared: bool) -> bool {
+    const SMALL: usize = 64 << 10;
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var_os("VICTORY_PLACED_TITLE").is_none_or(|v| v != "0"));
+    #[cfg(feature = "diagnostics")]
+    let on = crate::ab::pick("VICTORY_PLACED_TITLE").unwrap_or(on);
+    on && len <= SMALL && (!declared || !crate::watch::landed_lately(dst, len, 600))
+}
+
 fn fill_is_titles(src: usize, len: usize) -> bool {
     const SMALL: usize = 64 << 10;
     static MODE: OnceLock<u32> = OnceLock::new();
     let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_FILL_TITLE").ok().as_deref() {
+        Some("0") => 0,
         Some("1") => 1,
-        Some("2") => 2,
-        _ => 0,
+        _ => 2,
     });
     #[cfg(feature = "diagnostics")]
     let mode = crate::ab::pick("VICTORY_FILL_TITLE").map_or(mode, |on| if on { 2 } else { 0 });
@@ -9415,14 +9474,21 @@ impl HostList {
                         crate::port_journal::prep_wrote();
                     }
                     let free = !touches(air, p.src, p.src + p.len) && !touches(air, p.dst, p.dst + p.len);
+                    // Declared by flights, but the title's own by what has
+                    // landed there (`placed_is_titles`).
+                    let titles = !free && p.titles(air);
                     batch.fill();
-                    if free {
+                    if free || titles {
                         if !batch.due.is_empty() {
                             batch.refresh_textures();
                         }
                         batch.title_written();
                     }
-                    if let Some(bytes) = p.prepare(free) {
+                    #[cfg(feature = "diagnostics")]
+                    if titles {
+                        PLACED_TITLES.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let Some(bytes) = p.prepare(free, titles) {
                         batch.placed.push((p.shadow.clone(), p.dst, bytes));
                     }
                     (started, p.len)
@@ -10948,6 +11014,10 @@ impl Host {
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`VICTORY_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::UPLOAD, size) {
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_UPLOAD,
             ..Default::default()
@@ -11770,6 +11840,9 @@ impl Host {
             }
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
+            // `VICTORY_PACE_AT_PRESENT=1`: the frame pacer's wait, here on the thread that presents
+            // rather than on the title's; the frame's copy is sent already (`crate::pacer`).
+            crate::pacer::before_host_present(frame);
             let mut showing = crate::timeline::span("the host's Present");
             crate::fsr_fg::presenting();
             let fg = crate::fsr_fg::present_guard();
@@ -11780,6 +11853,8 @@ impl Host {
                 p.panel.frame(p.meter.line_due());
             }
             p.menu.frame();
+            // `VICTORY_FRAME_PACE=auto` follows these handovers.
+            crate::pacer::handed_over(frame);
             let presented = p.meter.record_present(p.hwnd, status);
             showing.end();
             if !presented { return None; }
@@ -11978,6 +12053,10 @@ impl Host {
         let site = std::panic::Location::caller();
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // A small one is placed in a block (`VICTORY_SMALL_BUFFER_POOL`).
+        if let Some(placed) = crate::pool::small::buffer(&self.device, crate::pool::small::SHARED, size) {
+            return Some(placed);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
             // `VICTORY_SHARED_WC=1` (a test): write-combined, not cached. On
