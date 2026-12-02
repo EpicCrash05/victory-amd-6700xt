@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VIctory Launcher</title>
+<style>
+  :root {
+    --accent: #107c10;
+    --accent-hi: #1e9e1e;
+    --bg: #0a0c0e;
+    --panel: rgba(28, 30, 33, 0.92);
+    --text: #f2f2f2;
+    --dim: #b4b8bc;
+    --line: rgba(255, 255, 255, 0.12);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  /* The selected game's art fills the screen, darkened toward the bottom and left. */
+  #hero { position: fixed; inset: 0; background-size: cover; background-position: center; transition: background-image .4s;
+    filter: saturate(1.05); }
+  #hero::after { content: ""; position: absolute; inset: 0;
+    background: linear-gradient(90deg, rgba(8,10,12,.92) 0%, rgba(8,10,12,.55) 38%, rgba(8,10,12,.05) 70%),
+                linear-gradient(0deg, rgba(8,10,12,1) 0%, rgba(8,10,12,.75) 26%, rgba(8,10,12,0) 55%); }
+
+  header { position: fixed; top: 0; left: 0; right: 0; height: 64px; display: flex; align-items: center;
+    padding: 0 40px; gap: 18px; z-index: 5; }
+  .avatar { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, #2a7d2a, #0b3d0b);
+    display: grid; place-items: center; font-weight: 700; font-size: 15px; box-shadow: 0 0 0 2px rgba(255,255,255,.2); }
+  .brand { font-weight: 600; letter-spacing: .3px; font-size: 17px; }
+  .spacer { flex: 1; }
+  .pill { display: flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: rgba(0,0,0,.45);
+    font-size: 14px; color: var(--dim); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #666; }
+  .dot.on { background: #3ddc3d; box-shadow: 0 0 8px #3ddc3d; }
+  #clock { font-size: 17px; font-weight: 500; min-width: 64px; text-align: right; }
+
+  main { position: fixed; left: 0; right: 0; bottom: 0; top: 64px; padding: 0 56px 34px; display: flex; flex-direction: column;
+    justify-content: flex-end; z-index: 2; }
+  .info { max-width: 640px; margin-bottom: 30px; }
+  .info img.logo { width: 92px; height: 92px; border-radius: 10px; margin-bottom: 14px; box-shadow: 0 8px 28px rgba(0,0,0,.5); }
+  .info h1 { font-size: 46px; line-height: 1.05; margin: 0 0 8px; font-weight: 600; text-shadow: 0 2px 18px rgba(0,0,0,.6); }
+  .meta { color: var(--dim); font-size: 15px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .meta span + span::before { content: "•"; margin-right: 14px; opacity: .6; }
+  .actions { display: flex; gap: 12px; margin-top: 22px; align-items: center; }
+  .btn { border: 0; border-radius: 6px; padding: 12px 26px; font-size: 16px; font-weight: 600; background: rgba(255,255,255,.14);
+    backdrop-filter: blur(8px); transition: transform .12s, background .12s, box-shadow .12s; }
+  .btn:hover, .btn:focus-visible { background: rgba(255,255,255,.24); outline: none; box-shadow: 0 0 0 3px #fff; }
+  .btn.play { background: var(--accent); min-width: 168px; display: flex; gap: 10px; align-items: center; justify-content: center; }
+  .btn.play:hover, .btn.play:focus-visible { background: var(--accent-hi); }
+  .btn.stop { background: #a4262c; }
+  .btn.stop:hover, .btn.stop:focus-visible { background: #c4313a; }
+  .btn.round { width: 46px; height: 46px; padding: 0; border-radius: 50%; font-size: 20px; }
+  .note { color: var(--dim); font-size: 14px; margin-top: 12px; min-height: 18px; }
+
+  /* The row of game tiles, as on the console's home. */
+  .row-title { font-size: 15px; color: var(--dim); margin: 4px 0 12px 2px; }
+  #tiles { display: flex; gap: 14px; overflow-x: auto; padding: 8px 4px 10px; scrollbar-width: none; }
+  .tile { position: relative; flex: 0 0 auto; width: 168px; height: 168px; border-radius: 8px; overflow: hidden;
+    background: #1d2024 center/cover no-repeat; border: 0; padding: 0; transition: transform .16s, box-shadow .16s; }
+  .tile.wide { width: 300px; }
+  .tile .label { position: absolute; left: 0; right: 0; bottom: 0; padding: 26px 10px 8px; font-size: 13px; text-align: left;
+    background: linear-gradient(0deg, rgba(0,0,0,.85), rgba(0,0,0,0)); opacity: 0; transition: opacity .16s; }
+  .tile:hover .label, .tile.focus .label { opacity: 1; }
+  .tile.focus { transform: scale(1.06); box-shadow: 0 0 0 4px #fff, 0 14px 30px rgba(0,0,0,.55); z-index: 2; }
+  .tile.add { background: rgba(255,255,255,.08); display: grid; place-items: center; font-size: 44px; color: var(--dim); }
+  .tile.missing { filter: grayscale(1) brightness(.6); }
+
+  /* Side pane: Manage game. */
+  #pane { position: fixed; top: 0; right: 0; bottom: 0; width: 460px; background: var(--panel); backdrop-filter: blur(18px);
+    transform: translateX(105%); transition: transform .22s ease; z-index: 10; padding: 28px 30px; overflow-y: auto;
+    box-shadow: -20px 0 50px rgba(0,0,0,.5); }
+  #pane.open { transform: none; }
+  #pane h2 { margin: 0 0 4px; font-weight: 600; font-size: 24px; }
+  #pane .sub { color: var(--dim); font-size: 14px; margin-bottom: 20px; }
+  .section { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 22px 0 10px; }
+  .presets { display: grid; gap: 8px; }
+  .preset { text-align: left; border: 0; background: rgba(255,255,255,.07); padding: 11px 14px; border-radius: 6px;
+    display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+  .preset:hover, .preset:focus-visible { background: rgba(255,255,255,.15); outline: none; }
+  .preset small { color: var(--dim); white-space: nowrap; }
+  .opt { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line);
+    font-size: 15px; gap: 12px; }
+  .opt .hint { color: var(--dim); font-size: 12px; display: block; margin-top: 2px; }
+  .seg { display: flex; background: rgba(255,255,255,.08); border-radius: 6px; padding: 3px; flex-wrap: wrap; justify-content: flex-end; }
+  .seg button { border: 0; background: none; padding: 6px 11px; border-radius: 4px; font-size: 13px; color: var(--dim); }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .seg button:disabled { opacity: .35; cursor: default; }
+  .toggle { width: 46px; height: 24px; border-radius: 999px; background: rgba(255,255,255,.18); border: 0; position: relative; flex: 0 0 auto; }
+  .toggle::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+    transition: left .15s; }
+  .toggle.on { background: var(--accent); }
+  .toggle.on::after { left: 25px; }
+  .links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .link { border: 0; background: rgba(255,255,255,.07); padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+  .link:hover { background: rgba(255,255,255,.15); }
+
+  /* Activity: the run's log. */
+  #activity { position: fixed; left: 56px; right: 56px; bottom: 24px; height: 46vh; background: var(--panel); border-radius: 10px;
+    z-index: 9; padding: 16px 20px; display: none; flex-direction: column; box-shadow: 0 20px 50px rgba(0,0,0,.6); }
+  #activity.open { display: flex; }
+  #activity .head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  #activity pre { flex: 1; overflow: auto; margin: 0; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; color: #cfd3d6;
+    white-space: pre-wrap; word-break: break-all; }
+
+  #add { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 20; display: none; place-items: center; }
+  #add.open { display: grid; }
+  #add .box { background: #1c1e21; padding: 26px; border-radius: 10px; width: 560px; }
+  #add input { width: 100%; margin: 14px 0; padding: 11px 12px; border-radius: 6px; border: 1px solid var(--line);
+    background: #111; color: var(--text); font: 14px "Cascadia Mono", Consolas, monospace; }
+  .toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); background: #1c1e21; padding: 12px 20px;
+    border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.5); z-index: 30; font-size: 14px; display: none; }
+</style>
+</head>
+<body>
+<div id="hero"></div>
+<header>
+  <div class="avatar">V</div>
+  <div class="brand">VIctory</div>
+  <div class="spacer"></div>
+  <div class="pill"><span class="dot" id="dot"></span><span id="status">Ready</span></div>
+  <div id="clock"></div>
+</header>
+
+<main>
+  <div class="info" id="info"></div>
+  <div class="row-title">My games</div>
+  <div id="tiles"></div>
+</main>
+
+<aside id="pane"></aside>
+
+<section id="activity">
+  <div class="head"><strong>Activity</strong><span class="note" id="logfile" style="margin:0"></span><div class="spacer"></div>
+    <button class="link" onclick="call('open-logs')">Open logs folder</button>
+    <button class="link" onclick="toggleActivity(false)">Close</button></div>
+  <pre id="log">No run yet.</pre>
+</section>
+
+<div id="add"><div class="box">
+  <h2 style="margin:0;font-weight:600">Add a game</h2>
+  <div class="note">The folder of an Xbox Series game: the one with its MicrosoftGame.Config and game_*.exe.</div>
+  <input id="addpath" placeholder="I:\Games\MyGame" spellcheck="false">
+  <div class="actions" style="margin-top:4px">
+    <button class="btn play" onclick="addGame()">Add</button>
+    <button class="btn" onclick="showAdd(false)">Cancel</button>
+  </div>
+</div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+// --- talking to the launcher -------------------------------------------------
+let nextId = 1;
+const waiting = new Map();
+window.__reply = (id, value) => { const done = waiting.get(id); waiting.delete(id); if (done) done(value); };
+function call(cmd, args = {}) {
+  return new Promise(resolve => { const id = nextId++; waiting.set(id, resolve); window.ipc.postMessage(JSON.stringify({ id, cmd, args })); });
+}
+
+// --- state ---------------------------------------------------------------------
+let state = { games: [], options: {}, built: true };
+let selected = 0;
+let game = { running: false };
+let paneOpen = false;
+
+const presets = [
+  { name: 'Best looking: Series X, 1440p, ray tracing', fps: '~13 fps', o: { Console: 'series-x', RayTracing: true, Output: '1440p', RenderScale: 'default', Fsr: 'off', FrameGen: false } },
+  { name: 'Balanced: Series S, 1080p, ray tracing', fps: '~18 fps', o: { Console: 'series-s', RayTracing: true, Output: '1080p', RenderScale: 'default', Fsr: 'off', FrameGen: false } },
+  { name: 'Fast: Series X, 1440p, no ray tracing', fps: '~20 fps', o: { Console: 'series-x', RayTracing: false, Output: '1440p', RenderScale: 'default', Fsr: 'off', FrameGen: false } },
+  { name: 'Fastest: Series S, 1080p, no ray tracing', fps: '~25 fps', o: { Console: 'series-s', RayTracing: false, Output: '1080p', RenderScale: 'default', Fsr: 'off', FrameGen: false } },
+  { name: 'FSR 4 + frame gen: Series X, 4K perf., no RT', fps: '~16 / ~30 shown', o: { Console: 'series-x', RayTracing: false, Output: '1440p', RenderScale: 'default', Fsr: 'performance', FrameGen: true } },
+  { name: 'FSR 4 + frame gen: Series S, quality, no RT', fps: '~23 / ~45 shown', o: { Console: 'series-s', RayTracing: false, Output: '1080p', RenderScale: 'default', Fsr: 'quality', FrameGen: true } },
+];
+
+async function load() {
+  state = await call('state');
+  if (selected >= state.games.length) selected = 0;
+  render();
+  if (state.openPane && !load.opened) { load.opened = true; openPane(true); }
+  poll();
+}
+
+function toast(text) {
+  const t = document.getElementById('toast'); t.textContent = text; t.style.display = 'block';
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.style.display = 'none', 3200);
+}
+
+// --- drawing ---------------------------------------------------------------------
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+
+function render() {
+  const g = state.games[selected];
+  document.getElementById('hero').style.backgroundImage = g && g.splash ? `url("${g.splash}")` : 'none';
+  document.getElementById('hero').style.backgroundColor = g ? g.background : '#000';
+  const info = document.getElementById('info');
+  if (!g) {
+    info.innerHTML = `<h1>No games yet</h1><div class="meta"><span>Add the folder of an Xbox Series game.</span></div>
+      <div class="actions"><button class="btn play" onclick="showAdd(true)">Add a game</button></div>`;
+  } else {
+    const o = state.options;
+    const fsr = o.Fsr && o.Fsr !== 'off' ? `FSR ${o.FsrVersion} ${o.Fsr}${o.FrameGen ? ' + frame gen' : ''}` : 'Game upscaler';
+    const summary = [o.Console === 'series-x' ? 'Series X' : 'Series S', o.RayTracing ? 'Ray tracing' : 'No ray tracing', o.Output, fsr]
+      .concat(o.Logging ? ['Logging on'] : []).join('  ·  ');
+    info.innerHTML = `
+      ${g.logo ? `<img class="logo" src="${g.logo}">` : ''}
+      <h1>${esc(g.name)}</h1>
+      <div class="meta">${g.publisher ? `<span>${esc(g.publisher)}</span>` : ''}${g.version ? `<span>Version ${esc(g.version)}</span>` : ''}<span>${g.found ? (g.exe ? esc(g.exe) : 'no game_*.exe') : 'folder missing'}</span></div>
+      <div class="actions">
+        ${game.running
+          ? `<button class="btn play stop" id="primary" onclick="stopGame()">■&nbsp; Stop</button>`
+          : `<button class="btn play" id="primary" onclick="play()" ${g.found && g.exe ? '' : 'disabled'}>▶&nbsp; Play</button>`}
+        <button class="btn" onclick="openPane(true)">Manage game</button>
+        <button class="btn" onclick="toggleActivity()">Activity</button>
+        <button class="btn round" title="Game folder" onclick="call('open-game', {dir: state.games[selected].dir})">⋯</button>
+      </div>
+      <div class="note">${esc(summary)}${state.built ? '' : '  ·  VIctory is not built yet: the first start builds it (a few minutes)'}</div>`;
+  }
+  const tiles = document.getElementById('tiles');
+  tiles.innerHTML = state.games.map((x, i) => `
+    <button class="tile ${i === 0 ? 'wide' : ''} ${i === selected ? 'focus' : ''} ${x.found ? '' : 'missing'}"
+      style="background-image:url('${i === 0 ? (x.splash || x.logo || '') : (x.logo || x.splash || '')}')"
+      onclick="select(${i})" ondblclick="select(${i}); play()"><div class="label">${esc(x.name)}</div></button>`).join('')
+    + `<button class="tile add" onclick="showAdd(true)" title="Add a game">+</button>`;
+  if (paneOpen) renderPane();
+}
+
+function select(i) { selected = i; render(); }
+
+function optRow(label, hint, key, values, labels, disabled) {
+  const o = state.options;
+  return `<div class="opt"><div>${label}${hint ? `<span class="hint">${hint}</span>` : ''}</div><div class="seg">${
+    values.map((v, i) => `<button class="${o[key] === v ? 'on' : ''}" ${disabled ? 'disabled' : ''} onclick="setOpt('${key}', ${JSON.stringify(v).replace(/"/g, '&quot;')})">${labels[i]}</button>`).join('')
+  }</div></div>`;
+}
+function toggleRow(label, hint, key, disabled) {
+  return `<div class="opt"><div>${label}${hint ? `<span class="hint">${hint}</span>` : ''}</div>
+    <button class="toggle ${state.options[key] ? 'on' : ''}" ${disabled ? 'disabled style="opacity:.35"' : ''} onclick="setOpt('${key}', ${!state.options[key]})"></button></div>`;
+}
+
+function renderPane() {
+  const o = state.options, g = state.games[selected];
+  const x = o.Console === 'series-x', fsrOn = o.Fsr && o.Fsr !== 'off';
+  document.getElementById('pane').innerHTML = `
+    <h2>Manage game</h2><div class="sub">${esc(g ? g.name : '')}: how VIctory runs it. Saved for Launcher.cmd and the in-game F1 menu too.</div>
+    <div class="section">Presets</div>
+    <div class="presets">${presets.map((p, i) => `<button class="preset" onclick="applyPreset(${i})"><span>${p.name}</span><small>${p.fps}</small></button>`).join('')}</div>
+    <div class="section">Picture</div>
+    ${optRow('Console profile', x ? 'To 4K with FSR 4' : 'FSR to 1080p', 'Console', ['series-x', 'series-s'], ['Series X', 'Series S'])}
+    ${toggleRow('Ray tracing', 'Off is about twice as fast', 'RayTracing')}
+    ${optRow('Output resolution', '', 'Output', ['1080p', '1440p'], ['1080p', '1440p'])}
+    ${optRow('Render scale', x ? (fsrOn ? 'The FSR mode sets it' : 'Default is 2/3') : 'Series S keeps its own', 'RenderScale', ['default', '0.58', '0.75', '0.85', '1.0'], ['Default', '0.58', '0.75', '0.85', '1.0'], !x || fsrOn)}
+    <div class="section">AMD upscaling</div>
+    ${optRow('FSR 4 upscaling', x ? 'Inside resolution, to 4K' : 'Inside resolution, to 1080p', 'Fsr', ['off', 'quality', 'balanced', 'performance', 'ultra'], ['Off', 'Quality', 'Balanced', 'Perf.', 'Ultra'])}
+    ${toggleRow('Frame generation', fsrOn ? 'About twice the frames shown' : 'With FSR 4 only', 'FrameGen', !fsrOn)}
+    ${optRow('FSR version', fsrOn ? '' : 'With FSR 4 only', 'FsrVersion', ['4', '3.1'], ['FSR 4', 'FSR 3.1'], !fsrOn)}
+    <div class="section">VIctory</div>
+    ${toggleRow('Relay', 'Sends work to the card ahead (faster)', 'Relay')}
+    ${toggleRow('Logging', 'For debug runs: costs some frames', 'Logging')}
+    ${toggleRow('Rebuild VIctory first', 'After pulling changes', 'Build')}
+    <div class="links">
+      <button class="link" onclick="prepare()">Prepare shaders + pipelines</button>
+      <button class="link" onclick="call('open-logs')">Logs folder</button>
+      <button class="link" onclick="call('open-victory')">VIctory folder</button>
+      ${g ? `<button class="link" onclick="removeGame()">Remove from library</button>` : ''}
+      <button class="link" onclick="openPane(false)">Close</button>
+    </div>`;
+}
+
+async function setOpt(key, value) {
+  state.options[key] = value;
+  if (key === 'Fsr' && value === 'off') state.options.FrameGen = false;
+  await call('save', state.options);
+  render();
+}
+async function applyPreset(i) { Object.assign(state.options, presets[i].o); await call('save', state.options); render(); toast(presets[i].name); }
+
+function openPane(open) { paneOpen = open; document.getElementById('pane').classList.toggle('open', open); if (open) renderPane(); }
+function toggleActivity(open) {
+  const a = document.getElementById('activity'); const now = open ?? !a.classList.contains('open'); a.classList.toggle('open', now);
+}
+function showAdd(open) { document.getElementById('add').classList.toggle('open', open); if (open) setTimeout(() => document.getElementById('addpath').focus(), 50); }
+
+async function addGame() {
+  const dir = document.getElementById('addpath').value;
+  const r = await call('add-game', { dir });
+  if (!r.ok) { toast(r.error || 'Could not add it.'); return; }
+  showAdd(false); await load(); selected = state.games.length - 1; render();
+}
+async function removeGame() {
+  const g = state.games[selected]; if (!g) return;
+  await call('remove-game', { dir: g.dir }); openPane(false); selected = 0; await load();
+}
+
+// --- playing ---------------------------------------------------------------------
+async function play() {
+  const g = state.games[selected]; if (!g || game.running) return;
+  const r = await call('launch', { dir: g.dir, options: state.options });
+  toast(r.ok ? `Starting ${g.name}… press A (Enter) at the first screen.` : `Could not start: ${r.error}`);
+}
+async function prepare() {
+  const g = state.games[selected]; if (!g) return;
+  const r = await call('prepare', { dir: g.dir, options: state.options });
+  toast(r.ok ? 'Preparing shaders and pipelines in the background (see Activity).' : `Could not start: ${r.error}`);
+  toggleActivity(true);
+}
+async function stopGame() { await call('stop'); toast('Stopping the game.'); }
+
+async function poll() {
+  const s = await call('status');
+  const was = game.running; game = s.game;
+  document.getElementById('dot').classList.toggle('on', game.running);
+  document.getElementById('status').textContent = game.running
+    ? (game.fps != null ? `Playing · ${game.fps.toFixed(1)} fps` : 'Playing') : 'Ready';
+  if (s.log) {
+    document.getElementById('logfile').textContent = s.log.file || '';
+    const pre = document.getElementById('log');
+    const near = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+    pre.textContent = s.log.lines.length ? s.log.lines.join('\n') : 'No run yet.';
+    if (near) pre.scrollTop = pre.scrollHeight;
+  }
+  if (was !== game.running) render();
+  setTimeout(poll, 1500);
+}
+
+// --- clock, keys and controller ---------------------------------------------------------
+function tick() { document.getElementById('clock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+setInterval(tick, 10000); tick();
+
+function move(d) { if (!state.games.length) return; selected = (selected + d + state.games.length) % state.games.length; render(); }
+document.addEventListener('keydown', e => {
+  if (document.getElementById('add').classList.contains('open')) { if (e.key === 'Escape') showAdd(false); if (e.key === 'Enter') addGame(); return; }
+  if (e.key === 'ArrowRight') move(1);
+  else if (e.key === 'ArrowLeft') move(-1);
+  else if (e.key === 'Enter' && document.activeElement === document.body) game.running ? stopGame() : play();
+  else if (e.key === 'Escape') { openPane(false); toggleActivity(false); }
+});
+
+// A controller: d-pad left/right picks, A plays, B closes, Y opens Manage game, View opens Activity.
+let pads = {};
+function readPads() {
+  for (const p of navigator.getGamepads ? navigator.getGamepads() : []) {
+    if (!p) continue;
+    const was = pads[p.index] || [];
+    const now = p.buttons.map(b => b.pressed);
+    const pressed = i => now[i] && !was[i];
+    if (pressed(15) || (p.axes[0] > .6 && !(was.axis > .6))) move(1);
+    if (pressed(14) || (p.axes[0] < -.6 && !(was.axis < -.6))) move(-1);
+    if (pressed(0)) { if (paneOpen) {} else game.running ? null : play(); }
+    if (pressed(1)) { openPane(false); toggleActivity(false); showAdd(false); }
+    if (pressed(3)) openPane(!paneOpen);
+    if (pressed(8)) toggleActivity();
+    now.axis = p.axes[0];
+    pads[p.index] = now;
+  }
+  requestAnimationFrame(readPads);
+}
+requestAnimationFrame(readPads);
+
+load();
+</script>
+</body>
+</html>

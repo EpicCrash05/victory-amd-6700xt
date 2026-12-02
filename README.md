@@ -77,7 +77,15 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 19:56 US Eastern)
+### 2026-12-01 (last updated 22:46 US Eastern)
+
+- **VIctory Launcher** (`VIctory Launcher.cmd`, source in `launcher-app/`): a game library styled
+  after the Xbox Series home, showing each game's own art and details from its folder
+  (`MicrosoftGame.Config`, the splash and logos). It starts games through `scripts\start-amd.ps1`
+  with the same presets and options as `Launcher.cmd` and the F1 menu (shared settings), with
+  Stop, live fps, the run's log, shader preparation, and keyboard or controller navigation.
+  It builds itself the first time. Note: playing still runs with all logging off; the
+  launcher's Logging switch turns it on for a debug run.
 
 - **Note: playing now runs with all logging off, for the most frames.**
   `scripts\play-amd.ps1` (and so `Launcher.cmd`) starts the game with
