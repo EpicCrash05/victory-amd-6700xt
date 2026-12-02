@@ -77,6 +77,17 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-02 (last updated 14:58 US Eastern)
+
+- **Phone calls: the caller can be heard.** The game plays phone, TV and other in-world speakers
+  through the console's audio DSP convolution, which VIctory left silent. It is now computed on the
+  PC with the convolver from trustno1's PR #77 (via 101Leafy's tree), which reads the retail
+  game's overlapped response windows and skips their schedule block. Output is guarded against
+  NaN and runaway peaks. Confirmed by ear in game; costs about 1% fps. `VICTORY_DSP_CONVOLVE=0`
+  turns it off. Note: playing still runs with all logging off.
+- **Repeatable A/B runs:** a scripted camera sweep (`VICTORY_PAD_SCRIPT`) gives the same fps
+  within 0.2 from minute 4 on, so fixes for stutter are now compared on minutes 4 to 7.
+
 ### 2026-12-01 (last updated 22:51 US Eastern)
 
 - **VIctory Launcher: My library.** A library folder (a folder full of games) is searched one

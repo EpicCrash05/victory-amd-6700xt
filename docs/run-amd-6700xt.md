@@ -1838,3 +1838,21 @@ seconds and loads only story content: its online part is a client of Rockstar's 
   the next build counted the cap at one run a frame), refl5 24.5. Kept on.
 - Playing (`play-amd.ps1`, so `Launcher.cmd`) now sets `VICTORY_LOG=off`; launcher option 16 or
   `-More @{VICTORY_LOG='info'}` turns it back on, and `trial-amd.ps1` keeps it on.
+
+## 2026-12-02: the user's new save, Series S without FSR (runs ns1-ns4)
+- The user reported stutter in places without FSR, and artifacting after a while. On their new save (backed up in
+  I:\Claude\save-backups\2026-12-02-user-new, put back after), standing still: 26.0 fps over 332 s (ns1); smooth
+  27-28 fps until the title's idle camera starts panning (~4 min), then 44-52k list calls a frame instead of ~35k,
+  and the submitting thread (queue::behind, "that thread worked") goes from ~34 to 40-49 ms a frame: the stutter.
+- Its cost per list call is the measure that does not depend on the scene: ns1 baseline 0.98 us, JOIN_PARTS=16
+  1.11 (ns2, worse), LANE_CORE=1 1.00 and 1.07 (ns3, ns4: no gain). Whole-run fps swings between runs of the same
+  save with what the idle camera and traffic do (ns4: 20 fps for 2.5 min, then 28), so not usable alone.
+- Next: cut the submitting thread's per-call work (code), and the artifacting (relay lists in flight at 160 without
+  rays; earlier runs tied one-frame exploded meshes to many lists in flight).
+
+### 2026-12-02: camera-sweep baseline, phone-call audio
+
+- **Camera sweep is repeatable after minute 4.** cs1 and cs2 (Series S, relay, no RT, `VICTORY_PAD_SCRIPT=@camera-sweep.txt`, 7 min) average 27.5–27.7 fps per minute for minutes 4–7. Minutes 1–3 dip at different moments in each run (world streaming), so A/B tests compare minutes 4–7 only.
+- **Phone calls had no caller voice:** `dsp.rs` returned silence for every DSP convolution stream, and the game plays phone, TV and underwater voices through that stream (same bug as vesper#6). Ported the host-side convolution (101Leafy fast-forward: `dsp_convolve.rs` partitioned FFT convolver plus `dsp/convolve.rs`, the trustno1 #77 mono mode). The multiply now covers only the lower half of each spectrum (conjugate symmetry), the input history is a ring, and scratch buffers are reused. `VICTORY_DSP_CONVOLVE=0` turns it off, `=mono` selects the #77 mode only, and `VICTORY_DSP_GAIN` scales mono mode. All 12 DSP unit tests pass, including a comparison against a direct convolution.
+- **au1** (same sweep with the convolver on): stable for 7 min. 9 convolution shapes are computed on the PC and none play silence. Minutes 4–7: 27.3 / 27.3 / 27.2 / 27.4 fps against the 27.5–27.7 baseline, about 1% lower, near noise. Not checked by ear yet: a phone call needs to be heard in game.
+- **The generic convolver made audio worse** (user report: popping, and the game audio mostly missing). `dsp_convolve.rs` reads the response as plain blocks. The retail title's response is overlapped 2048-sample windows followed by a schedule block starting 0xFFFFACE1, which is a NaN as a float, so NaNs reached the mix. The default is now the #77 mono convolver (`dsp/convolve.rs`), which reads that layout and skips the trailer. Every stream the game opens is mono with 1024-frame blocks. A last guard zeroes non-finite samples and clamps the output to ±4. `VICTORY_DSP_CONVOLVE=all` brings back the generic convolver, `=0` turns convolution off. **au2** (4 min sweep): stable at about 27 fps, 10 stream shapes computed, none silent. Confirmed by ear: the caller can be heard in phone calls (user, 2026-12-02).
