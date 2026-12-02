@@ -1825,3 +1825,16 @@ rewrites every frame, so writing them does nothing; gta6master's script natives 
 `VICTORY_NET_ONLINE=1` (the connectivity hint says internet access while every server stays blocked; store and
 network calls logged). With it the game asks Rockstar's auth service for a ticket (`CreateTicketXbl3`) every few
 seconds and loads only story content: its online part is a client of Rockstar's servers, nothing local to reach.
+
+## 2026-12-01 evening: glossy reflections held without rays, and playing without the log (runs long1, refl1-refl5)
+- The user's long session (long1, Series S, FSR ultra performance with frame generation, no RT): 27.3 fps over
+  23 min, the last 7 min a steady 30. Keypads in the world glared white: without rays the title's glossy
+  reflections mirror the open sky's light indoors.
+- Ported from ToLIManl/VIctory-Hydra: `Role::Reflect` (`CS_UpdateHistory`), its light held to
+  `VICTORY_AMBIENT_REFLECT` times the light around (default 0.5). refl2: it never ran. The title dispatches
+  that pass indirectly, and the stand-ins were only hooked after direct dispatches; `execute_indirect` now runs
+  them too (refl4/refl5: once a frame, 640x360). `CS_CombinedReflections*` (the other path) never ran here.
+- Frame rate, the same settings: refl1 22.9, refl2 21.9 (cap not running), refl4 15.8 (a heavier stretch:
+  the next build counted the cap at one run a frame), refl5 24.5. Kept on.
+- Playing (`play-amd.ps1`, so `Launcher.cmd`) now sets `VICTORY_LOG=off`; launcher option 16 or
+  `-More @{VICTORY_LOG='info'}` turns it back on, and `trial-amd.ps1` keeps it on.

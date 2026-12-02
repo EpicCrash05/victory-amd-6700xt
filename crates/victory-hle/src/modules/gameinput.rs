@@ -675,6 +675,7 @@ impl State {
         if one_pad {
             let mut pad = pads.into_iter().flatten().fold(stand_in, merged);
             pad_script::apply(run, &mut pad);
+            pad_script::record(run, &pad);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
             return events;
@@ -682,8 +683,14 @@ impl State {
         let any_pad = pads.iter().any(Option::is_some);
         let mut pads = pads;
         match pads.iter_mut().flatten().next() {
-            Some(pad) => pad_script::apply(run, pad),
-            None => pad_script::apply(run, &mut stand_in),
+            Some(pad) => {
+                pad_script::apply(run, pad);
+                pad_script::record(run, pad);
+            }
+            None => {
+                pad_script::apply(run, &mut stand_in);
+                pad_script::record(run, &stand_in);
+            }
         }
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);

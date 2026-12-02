@@ -136,8 +136,17 @@ fn running(spans: &[Span], run: Duration) -> u64 {
 }
 
 static SPANS: LazyLock<Vec<Span>> = LazyLock::new(|| {
+    // `@<file>`: the script is that file's text (a recording of `VICTORY_PAD_RECORD`).
     let spans = std::env::var("VICTORY_PAD_SCRIPT")
-        .map(|s| parse(&s))
+        .map(|s| match s.strip_prefix('@') {
+            Some(file) => std::fs::read_to_string(file.trim())
+                .map(|text| parse(&text))
+                .unwrap_or_else(|e| {
+                    tracing::warn!(file, error = %e, "pad script: the file could not be read");
+                    Vec::new()
+                }),
+            None => parse(&s),
+        })
         .unwrap_or_default();
     if !spans.is_empty() {
         tracing::info!(
@@ -177,9 +186,91 @@ pub(super) fn apply(run: Duration, pad: &mut PadState) {
     press(spans, run, pad);
 }
 
+/// `VICTORY_PAD_RECORD=<file>` (off unless set): what the pad holds is written to the file as script entries
+/// (`<input>@<start_s>+<hold_s>,`) as each one ends, on the same clock `VICTORY_PAD_SCRIPT` plays on, so a drive can
+/// be played back (`VICTORY_PAD_SCRIPT=@<file>`). Sticks are rounded to quarter steps with a dead zone of 0.15,
+/// triggers count as pulled past 0.3 (the script pulls them full).
+struct Recorder {
+    file: std::fs::File,
+    /// Per channel: the entry held now and since when (seconds).
+    held: Vec<Option<(String, f64)>>,
+}
+
+const BUTTONS: [(&str, u32); 14] = {
+    use super::*;
+    [
+        ("A", A), ("B", B), ("X", X), ("Y", Y), ("LB", LEFT_SHOULDER), ("RB", RIGHT_SHOULDER), ("LS", LEFT_STICK),
+        ("RS", RIGHT_STICK), ("MENU", MENU), ("VIEW", VIEW), ("UP", UP), ("DOWN", DOWN), ("LEFT", LEFT), ("RIGHT", RIGHT),
+    ]
+};
+
+/// What each channel holds on `pad`: the 14 buttons, LT, RT, then the four stick axes.
+fn channels(pad: &PadState) -> Vec<Option<String>> {
+    let stick = |name: &str, v: f32| {
+        let q = (v * 4.0).round() / 4.0;
+        (v.abs() >= 0.15 && q != 0.0).then(|| format!("{name}={q}"))
+    };
+    let mut out: Vec<Option<String>> = BUTTONS.iter().map(|&(n, bit)| (pad.buttons & bit != 0).then(|| n.to_string())).collect();
+    out.push((pad.left_trigger > 0.3).then(|| "LT".to_string()));
+    out.push((pad.right_trigger > 0.3).then(|| "RT".to_string()));
+    out.push(stick("LX", pad.left_x));
+    out.push(stick("LY", pad.left_y));
+    out.push(stick("RX", pad.right_x));
+    out.push(stick("RY", pad.right_y));
+    out
+}
+
+static RECORDER: LazyLock<Mutex<Option<Recorder>>> = LazyLock::new(|| {
+    let Ok(path) = std::env::var("VICTORY_PAD_RECORD") else {
+        return Mutex::new(None);
+    };
+    match std::fs::File::create(path.trim()) {
+        Ok(file) => {
+            tracing::info!(file = path.trim(), "pad record: the pad's inputs are written as a script (VICTORY_PAD_RECORD)");
+            Mutex::new(Some(Recorder { file, held: vec![None; BUTTONS.len() + 6] }))
+        }
+        Err(e) => {
+            tracing::warn!(file = path.trim(), error = %e, "pad record: the file could not be made");
+            Mutex::new(None)
+        }
+    }
+});
+
+/// Notes what `pad` holds at `run` (nothing without the switch).
+pub(super) fn record(run: Duration, pad: &PadState) {
+    use std::io::Write;
+    let mut recorder = RECORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(r) = recorder.as_mut() else { return };
+    let now = run.as_secs_f64();
+    for (slot, is) in channels(pad).into_iter().enumerate() {
+        let same = matches!((&r.held[slot], &is), (Some((was, _)), Some(n)) if was == n) || (r.held[slot].is_none() && is.is_none());
+        if same {
+            continue;
+        }
+        if let Some((name, since)) = r.held[slot].take() {
+            let _ = write!(r.file, "{name}@{since:.3}+{:.3},
+", (now - since).max(0.001));
+        }
+        r.held[slot] = is.map(|n| (n, now));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_round_sticks_and_name_buttons() {
+        let pad = PadState { buttons: super::super::A, left_x: 0.62, right_y: -0.1, right_trigger: 0.8, ..Default::default() };
+        let c = channels(&pad);
+        assert_eq!(c[0].as_deref(), Some("A"));
+        assert_eq!(c[15].as_deref(), Some("RT"));
+        assert_eq!(c[16].as_deref(), Some("LX=0.5"));
+        assert_eq!(c[19], None);
+        // What the recorder writes, the player reads back.
+        assert_eq!(parse("LX=0.5@1.000+2.500,
+RT@0.5+1,").len(), 2);
+    }
 
     fn s(secs: f64) -> Duration {
         Duration::from_secs_f64(secs)

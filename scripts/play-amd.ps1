@@ -59,6 +59,9 @@ $settings = @{
     VICTORY_CARD_BUFFERS_MIN_KB = '32'; VICTORY_CARD_BUFFERS_MB = '1024'
     # Breadcrumbs and page faults if the card is lost (the 8 GB launcher's 'faults' gives no breadcrumbs).
     VICTORY_D3D12_DRED = 'light'
+    # Playing: no log at all, for the most frames (the frame lines, censuses and notes cost time on the
+    # threads that make the frame). -More @{VICTORY_LOG='info'} brings them back; trials do that themselves.
+    VICTORY_LOG = 'off'
     # Not set here, on purpose (play-8gb.ps1 sets them):
     #   VICTORY_FETCH_CHECK=1  a diagnostic that reads back what was sent up, every submission.
     #   VICTORY_POOL_BLOCK_MB / VICTORY_POOL_NO_GROW   for 8 GB; 12 GB has room for the defaults.

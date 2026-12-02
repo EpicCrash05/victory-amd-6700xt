@@ -10,6 +10,8 @@ New-Item -ItemType Directory -Force $dir | Out-Null
 $log = Join-Path $dir "$Name.log"
 $more = @{}
 foreach ($kv in ($Settings -split ';' | Where-Object { $_ })) { $k, $v = $kv -split '=', 2; $more[$k.Trim()] = $v.Trim() }
+# Trials read the log (frame rate, crashes): it stays on here, though playing turns it off.
+if (-not $more.Contains('VICTORY_LOG')) { $more['VICTORY_LOG'] = 'info' }
 Add-Type -Namespace W -Name K -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);

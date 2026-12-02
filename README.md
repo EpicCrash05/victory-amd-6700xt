@@ -77,7 +77,23 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 15:14 US Eastern)
+### 2026-12-01 (last updated 19:56 US Eastern)
+
+- **Note: playing now runs with all logging off, for the most frames.**
+  `scripts\play-amd.ps1` (and so `Launcher.cmd`) starts the game with
+  `VICTORY_LOG=off`. For a long debug run, turn on option 16 ("Logging") in
+  the launcher, or pass `-More @{VICTORY_LOG='info'}`. Trials
+  (`scripts	rial-amd.ps1`) keep their log on, since they read it.
+- **Keypads, screens and glossy counters no longer glare white without ray
+  tracing.** Without rays the game's glossy reflections mirror the open sky's
+  light indoors. They are now held to half of the light around them
+  (`VICTORY_AMBIENT_REFLECT`, default 0.5, `0` off; ported from VIctory-Hydra).
+  The game runs that reflection pass (`CS_UpdateHistory`) as an indirect
+  dispatch, which the light stand-ins never followed before; now they do. It
+  runs once a frame at 640x360, and frame rate is unchanged (Series S, FSR
+  ultra performance with frame generation: 22.9 / 21.9 fps before, 24.5 after).
+- `VICTORY_PAD_RECORD=<file>` records the controller as a script that
+  `VICTORY_PAD_SCRIPT=@<file>` plays back.
 
 - **The game's waits for the card handled without giving its processor away**
   (from ReZ's fork). When the game waits for a counter the card's work moves it

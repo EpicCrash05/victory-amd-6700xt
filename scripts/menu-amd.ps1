@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $saved = Join-Path $env:LOCALAPPDATA 'victory-belobug\launcher.json'
 
-$o = [ordered]@{ Console = 'series-x'; RayTracing = $true; Output = '1440p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false; FsrVersion = '4'; Relay = $true; Build = $false }
+$o = [ordered]@{ Console = 'series-x'; RayTracing = $true; Output = '1440p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false; FsrVersion = '4'; Relay = $true; Build = $false; Logging = $false }
 if (Test-Path $saved) {
     try {
         $j = Get-Content $saved -Raw | ConvertFrom-Json
@@ -77,6 +77,8 @@ function Get-More {
     # (Series X's launcher default is 2560x1440; Series S's own output is 1080p)
     if ($o.Console -eq 'series-x' -or $o.Output -ne '1080p') { $more.VICTORY_OUTPUT = $res }
     if ($o.Console -eq 'series-x' -and $o.Fsr -eq 'off' -and $o.RenderScale -ne 'default') { $more.VICTORY_RENDER_SCALE = "$($o.RenderScale)" }
+    # Playing runs with no log (more frames); a long debug run turns it back on.
+    if ($o.Logging) { $more.VICTORY_LOG = 'info' }
     $more
 }
 
@@ -104,6 +106,7 @@ function Show-Menu {
     Show-Line '13' 'FSR version' $(if (-not $fsrOn) { 'n/a (with FSR 4 only)' } elseif ($o.FsrVersion -eq '3.1') { 'FSR 3.1 (faster, softer)' } else { 'FSR 4 (default)' })
     Show-Line '14' 'Relay (send work ahead)' $(if ($o.Relay) { 'on (faster)' } else { 'off' })
     Show-Line '15' 'Rebuild VIctory first' $(if ($o.Build) { 'yes' } else { 'no' })
+    Show-Line '16' 'Logging (debug runs)' $(if ($o.Logging) { 'on (log in %LOCALAPPDATA%\victory-belobug\logs; costs some fps)' } else { 'off (most fps)' })
     Write-Host ''
     Show-Line 'P' 'Prepare shaders + pipelines' 'after a new build or driver: no load-in freezes'
     Show-Line 'S' 'Show the settings used' ''
@@ -140,6 +143,7 @@ while (-not $start) {
     elseif ($pick -eq '13') { if ($o.Fsr -ne 'off') { $o.FsrVersion = if ($o.FsrVersion -eq '3.1') { '4' } else { '3.1' } } }
     elseif ($pick -eq '14') { $o.Relay = -not $o.Relay }
     elseif ($pick -eq '15') { $o.Build = -not $o.Build }
+    elseif ($pick -eq '16') { $o.Logging = -not $o.Logging }
     elseif ($pick -eq 'S') {
         & (Join-Path $PSScriptRoot 'play-amd.ps1') -Exe 'x' -Console $o.Console -Relay:$o.Relay -NoRayTracing:(-not $o.RayTracing) -More (Get-More) -ShowSettings
         Read-Host '  Enter to go back' | Out-Null
@@ -162,6 +166,7 @@ $more = Get-More
 Clear-Host
 Write-Host ''
 $fsrText = if ($o.Fsr -ne 'off') { ", FSR $(if ($o.FsrVersion -eq '3.1') { '3.1' } else { '4' }) $($o.Fsr) to $(if ($o.Console -eq 'series-x') { '4K' } else { '1080p' })$(if ($o.FrameGen) { ' + frame generation' })" } else { '' }
+if ($o.Logging) { Write-Host '  Logging is on for this run (option 16).' -ForegroundColor Yellow }
 Write-Host ("  Starting: {0}, ray tracing {1}, {2}{3}{4}" -f $(if ($o.Console -eq 'series-x') { 'Series X' } else { 'Series S' }), $(if ($o.RayTracing) { 'on' } else { 'off' }), $o.Output, $(if ($more.VICTORY_RENDER_SCALE) { ", render scale $($more.VICTORY_RENDER_SCALE)" } else { '' }), $fsrText) -ForegroundColor White
 Write-Host ''
 & (Join-Path $PSScriptRoot 'start-amd.ps1') -Console $o.Console -NoRayTracing:(-not $o.RayTracing) -NoRelay:(-not $o.Relay) -Build:$o.Build -More $more
