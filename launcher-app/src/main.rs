@@ -68,17 +68,92 @@ fn games_file() -> PathBuf {
     data_dir().join("launcher-games.json")
 }
 
-fn game_dirs(root: &Path) -> Vec<String> {
-    let mut dirs: Vec<String> = std::fs::read_to_string(games_file())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
-    if let Some(d) = configured_game_dir(root) {
-        if !dirs.iter().any(|x| x.eq_ignore_ascii_case(&d)) {
-            dirs.insert(0, d);
+/// Folders full of games: each is scanned one level down for game folders.
+fn libraries_file() -> PathBuf {
+    data_dir().join("launcher-libraries.json")
+}
+
+/// When each game was last started (folder -> seconds since 1970).
+fn recent_file() -> PathBuf {
+    data_dir().join("launcher-recent.json")
+}
+
+fn read_list(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn write_list(path: &Path, list: &[String]) -> bool {
+    let _ = std::fs::create_dir_all(data_dir());
+    std::fs::write(path, serde_json::to_string_pretty(list).unwrap_or_default()).is_ok()
+}
+
+fn recent() -> BTreeMap<String, u64> {
+    std::fs::read_to_string(recent_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn note_played(dir: &str) {
+    let mut r = recent();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    r.insert(dir.to_ascii_lowercase(), now);
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(recent_file(), serde_json::to_string_pretty(&r).unwrap_or_default());
+}
+
+/// Whether a folder holds a game VIctory can start (a `game_*.exe` in it).
+fn holds_game(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|e| {
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            n.starts_with("game_") && n.ends_with(".exe") && e.path().is_file()
+        })
+    })
+}
+
+/// The game folders one level under a library folder (and the folder itself
+/// if it is a game), sorted by name.
+fn scan_library(library: &str) -> Vec<String> {
+    let root = Path::new(library);
+    let mut found = vec![];
+    if holds_game(root) {
+        found.push(library.to_string());
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut subs: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        subs.sort();
+        for sub in subs {
+            if holds_game(&sub) {
+                found.push(sub.display().to_string());
+            }
         }
     }
-    dirs
+    found
+}
+
+/// Every game: victory.toml's, the ones added one by one, then each library's.
+/// Returns (folder, where it came from: "configured", "added" or the library).
+fn game_entries(root: &Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    let mut push = |dir: String, from: String| {
+        if !out.iter().any(|(d, _)| d.eq_ignore_ascii_case(&dir)) {
+            out.push((dir, from));
+        }
+    };
+    if let Some(d) = configured_game_dir(root) {
+        push(d, "configured".into());
+    }
+    for d in read_list(&games_file()) {
+        push(d, "added".into());
+    }
+    for library in read_list(&libraries_file()) {
+        for d in scan_library(&library) {
+            push(d, library.clone());
+        }
+    }
+    out
+}
+
+fn game_dirs(root: &Path) -> Vec<String> {
+    game_entries(root).into_iter().map(|(d, _)| d).collect()
 }
 
 /// An attribute's value in MicrosoftGame.Config (a small XML file).
@@ -366,19 +441,35 @@ fn handle(root: &Path, message: &str) -> (u64, Value) {
     let request: Value = serde_json::from_str(message).unwrap_or(Value::Null);
     let id = request["id"].as_u64().unwrap_or(0);
     let args = &request["args"];
-    let dirs = game_dirs(root);
     let answer = match request["cmd"].as_str().unwrap_or("") {
-        "state" => json!({
-            "games": dirs.iter().enumerate().map(|(i, d)| game_info(i, d)).collect::<Vec<_>>(),
+        "state" => {
+            let played = recent();
+            let games: Vec<Value> = game_entries(root)
+                .iter()
+                .enumerate()
+                .map(|(i, (d, from))| {
+                    let mut g = game_info(i, d);
+                    g["from"] = json!(from);
+                    g["played"] = json!(played.get(&d.to_ascii_lowercase()).copied().unwrap_or(0));
+                    g
+                })
+                .collect();
+            json!({
+            "games": games,
+            "libraries": read_list(&libraries_file()),
             "options": options(),
             "root": root.display().to_string(),
             "built": root.join("target").join("diag").join("victory.exe").is_file(),
-            "openPane": std::env::var_os("VICTORY_LAUNCHER_PANE").is_some(),
-        }),
+            "view": std::env::var("VICTORY_LAUNCHER_VIEW").unwrap_or_default(),
+            })
+        }
         "status" => json!({ "game": running(), "log": last_log() }),
         "save" => json!({ "ok": save_options(args).is_ok() }),
         "launch" | "prepare" => {
             let dir = args["dir"].as_str().unwrap_or_default();
+            if request["cmd"] == "launch" {
+                note_played(dir);
+            }
             match start(root, dir, &args["options"], request["cmd"] == "prepare") {
                 Ok(()) => json!({ "ok": true }),
                 Err(e) => json!({ "ok": false, "error": e }),
@@ -390,8 +481,8 @@ fn handle(root: &Path, message: &str) -> (u64, Value) {
         }
         "add-game" => {
             let dir = args["dir"].as_str().unwrap_or_default().trim().trim_matches('"').to_string();
-            if !Path::new(&dir).join("MicrosoftGame.Config").is_file() {
-                json!({ "ok": false, "error": "No MicrosoftGame.Config in that folder." })
+            if !holds_game(Path::new(&dir)) {
+                json!({ "ok": false, "error": "No game_*.exe in that folder. For a folder full of games, add it as a library folder." })
             } else {
                 let mut list: Vec<String> = std::fs::read_to_string(games_file())
                     .ok()
@@ -416,6 +507,24 @@ fn handle(root: &Path, message: &str) -> (u64, Value) {
                 .collect();
             let ok = std::fs::write(games_file(), serde_json::to_string_pretty(&list).unwrap_or_default()).is_ok();
             json!({ "ok": ok })
+        }
+        "add-library" => {
+            let dir = args["dir"].as_str().unwrap_or_default().trim().trim_matches('"').trim_end_matches('\\').to_string();
+            if !Path::new(&dir).is_dir() {
+                json!({ "ok": false, "error": "That folder does not exist." })
+            } else {
+                let games = scan_library(&dir).len();
+                let mut list = read_list(&libraries_file());
+                if !list.iter().any(|x| x.eq_ignore_ascii_case(&dir)) {
+                    list.push(dir);
+                }
+                json!({ "ok": write_list(&libraries_file(), &list), "games": games })
+            }
+        }
+        "remove-library" => {
+            let dir = args["dir"].as_str().unwrap_or_default();
+            let list: Vec<String> = read_list(&libraries_file()).into_iter().filter(|x| !x.eq_ignore_ascii_case(dir)).collect();
+            json!({ "ok": write_list(&libraries_file(), &list) })
         }
         "open-logs" => {
             open(&data_dir().join("logs"));

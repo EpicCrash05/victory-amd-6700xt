@@ -105,6 +105,33 @@
   #activity pre { flex: 1; overflow: auto; margin: 0; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; color: #cfd3d6;
     white-space: pre-wrap; word-break: break-all; }
 
+  /* My library: every game, as a grid, over the home screen. */
+  #library { position: fixed; inset: 0; z-index: 8; background: rgba(10,12,14,.96); backdrop-filter: blur(16px);
+    display: none; flex-direction: column; padding: 84px 56px 30px; }
+  #library.open { display: flex; }
+  #library h2 { margin: 0; font-size: 34px; font-weight: 600; }
+  .lib-head { display: flex; align-items: flex-end; gap: 18px; margin-bottom: 18px; }
+  .lib-head .count { color: var(--dim); font-size: 15px; margin-bottom: 6px; }
+  .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+  .tab { border: 0; background: rgba(255,255,255,.07); padding: 7px 14px; border-radius: 999px; font-size: 13px; color: var(--dim); }
+  .tab.on { background: #fff; color: #111; }
+  #grid { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 18px;
+    align-content: start; padding: 8px 6px 20px; scrollbar-width: thin; }
+  .card { border: 0; padding: 0; background: none; text-align: left; transition: transform .16s; }
+  .card .art { width: 100%; aspect-ratio: 1; border-radius: 8px; background: #1d2024 center/cover no-repeat;
+    display: grid; place-items: center; font-size: 34px; color: var(--dim); }
+  .card .name { font-size: 14px; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .from { font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card.focus { transform: scale(1.04); }
+  .card.focus .art { box-shadow: 0 0 0 4px #fff, 0 14px 30px rgba(0,0,0,.55); }
+  .folders { margin-top: 10px; display: grid; gap: 6px; }
+  .folder { display: flex; align-items: center; gap: 10px; background: rgba(255,255,255,.06); padding: 8px 12px; border-radius: 6px;
+    font: 13px "Cascadia Mono", Consolas, monospace; }
+  .folder span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tile.lib { background: rgba(255,255,255,.1); display: grid; place-items: center; text-align: center; font-size: 15px; font-weight: 600; }
+  .tile.lib .icon { font-size: 34px; display: block; margin-bottom: 6px; }
+  .kind { display: flex; gap: 8px; margin-top: 14px; }
+
   #add { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 20; display: none; place-items: center; }
   #add.open { display: grid; }
   #add .box { background: #1c1e21; padding: 26px; border-radius: 10px; width: 560px; }
@@ -126,7 +153,7 @@
 
 <main>
   <div class="info" id="info"></div>
-  <div class="row-title">My games</div>
+  <div class="row-title">Jump back in</div>
   <div id="tiles"></div>
 </main>
 
@@ -139,10 +166,16 @@
   <pre id="log">No run yet.</pre>
 </section>
 
+<section id="library"></section>
+
 <div id="add"><div class="box">
-  <h2 style="margin:0;font-weight:600">Add a game</h2>
-  <div class="note">The folder of an Xbox Series game: the one with its MicrosoftGame.Config and game_*.exe.</div>
-  <input id="addpath" placeholder="I:\Games\MyGame" spellcheck="false">
+  <h2 style="margin:0;font-weight:600">Add to My library</h2>
+  <div class="kind" id="addkind">
+    <button class="tab on" data-kind="library" onclick="setAddKind('library')">A folder full of games</button>
+    <button class="tab" data-kind="game" onclick="setAddKind('game')">One game</button>
+  </div>
+  <div class="note" id="addhint"></div>
+  <input id="addpath" placeholder="I:\Games" spellcheck="false">
   <div class="actions" style="margin-top:4px">
     <button class="btn play" onclick="addGame()">Add</button>
     <button class="btn" onclick="showAdd(false)">Cancel</button>
@@ -178,7 +211,11 @@ async function load() {
   state = await call('state');
   if (selected >= state.games.length) selected = 0;
   render();
-  if (state.openPane && !load.opened) { load.opened = true; openPane(true); }
+  // VICTORY_LAUNCHER_VIEW: the screen to open on (manage, library, activity, add).
+  if (state.view && !load.opened) {
+    load.opened = true;
+    ({ manage: () => openPane(true), library: () => openLibrary(true), activity: () => toggleActivity(true), add: () => showAdd(true) })[state.view]?.();
+  }
   poll();
 }
 
@@ -218,15 +255,84 @@ function render() {
       <div class="note">${esc(summary)}${state.built ? '' : '  ·  VIctory is not built yet: the first start builds it (a few minutes)'}</div>`;
   }
   const tiles = document.getElementById('tiles');
-  tiles.innerHTML = state.games.map((x, i) => `
-    <button class="tile ${i === 0 ? 'wide' : ''} ${i === selected ? 'focus' : ''} ${x.found ? '' : 'missing'}"
-      style="background-image:url('${i === 0 ? (x.splash || x.logo || '') : (x.logo || x.splash || '')}')"
-      onclick="select(${i})" ondblclick="select(${i}); play()"><div class="label">${esc(x.name)}</div></button>`).join('')
-    + `<button class="tile add" onclick="showAdd(true)" title="Add a game">+</button>`;
+  tiles.innerHTML = homeRow().map((i, n) => { const x = state.games[i]; return `
+    <button class="tile ${n === 0 ? 'wide' : ''} ${i === selected ? 'focus' : ''} ${x.found ? '' : 'missing'}"
+      style="background-image:url('${n === 0 ? (x.splash || x.logo || '') : (x.logo || x.splash || '')}')"
+      onclick="select(${i})" ondblclick="select(${i}); play()"><div class="label">${esc(x.name)}</div></button>`; }).join('')
+    + `<button class="tile lib" onclick="openLibrary(true)"><div><span class="icon">▦</span>My library<br><small style="color:var(--dim);font-weight:400">${state.games.length} game${state.games.length === 1 ? '' : 's'}</small></div></button>`
+    + `<button class="tile add" onclick="showAdd(true)" title="Add to My library">+</button>`;
   if (paneOpen) renderPane();
+  if (libraryOpen) renderLibrary();
 }
 
 function select(i) { selected = i; render(); }
+
+// The home row: the games played most recently first (then the rest), up to eight; the selected one is always in it.
+function homeRow() {
+  const order = state.games.map((g, i) => i).sort((a, b) => (state.games[b].played || 0) - (state.games[a].played || 0));
+  let row = order.slice(0, 8);
+  if (state.games.length && !row.includes(selected)) row = [selected, ...row.slice(0, 7)];
+  return row;
+}
+
+let libraryOpen = false, libraryTab = 'all', libraryFocus = 0;
+function sourceName(from) {
+  if (from === 'configured') return 'victory.toml';
+  if (from === 'added') return 'Added';
+  return from.split(/[\\/]/).filter(Boolean).pop() || from;
+}
+function libraryGames() {
+  return state.games.map((g, i) => i).filter(i => libraryTab === 'all' || state.games[i].from === libraryTab)
+    .sort((a, b) => state.games[a].name.localeCompare(state.games[b].name));
+}
+function openLibrary(open) {
+  libraryOpen = open; document.getElementById('library').classList.toggle('open', open);
+  if (open) { const list = libraryGames(); libraryFocus = Math.max(0, list.indexOf(selected)); renderLibrary(); }
+}
+function renderLibrary() {
+  const list = libraryGames();
+  const sources = [...new Set(state.games.map(g => g.from))];
+  document.getElementById('library').innerHTML = `
+    <div class="lib-head"><h2>My library</h2><div class="count">${state.games.length} game${state.games.length === 1 ? '' : 's'}</div>
+      <div class="spacer"></div>
+      <button class="btn" onclick="showAdd(true)">＋ Add</button>
+      <button class="btn" onclick="openLibrary(false)">Back</button></div>
+    <div class="tabs">
+      <button class="tab ${libraryTab === 'all' ? 'on' : ''}" onclick="setTab('all')">All games</button>
+      ${sources.map(f => `<button class="tab ${libraryTab === f ? 'on' : ''}" onclick="setTab(${JSON.stringify(f).replace(/"/g, '&quot;')})">${esc(sourceName(f))}</button>`).join('')}
+    </div>
+    <div id="grid">${list.map((i, n) => { const g = state.games[i]; const art = g.logo || g.splash; return `
+      <button class="card ${n === libraryFocus ? 'focus' : ''}" onclick="pick(${i})" ondblclick="pick(${i}); play()">
+        <div class="art" style="${art ? `background-image:url('${art}')` : ''}">${art ? '' : '🎮'}</div>
+        <div class="name">${esc(g.name)}</div><div class="from">${esc(sourceName(g.from))}${g.version ? ' · ' + esc(g.version) : ''}</div>
+      </button>`; }).join('') || '<div class="note">No games here yet.</div>'}</div>
+    ${state.libraries.length ? `<div class="section">Library folders (each is searched one folder deep)</div>
+      <div class="folders">${state.libraries.map(f => `<div class="folder"><span>${esc(f)}</span>
+        <button class="link" onclick="call('open-game', {dir: ${JSON.stringify(f).replace(/"/g, '&quot;')}})">Open</button>
+        <button class="link" onclick="removeLibrary(${JSON.stringify(f).replace(/"/g, '&quot;')})">Remove</button></div>`).join('')}</div>` : ''}`;
+  const focused = document.querySelector('#grid .card.focus');
+  if (focused) focused.scrollIntoView({ block: 'nearest' });
+}
+function setTab(t) { libraryTab = t; libraryFocus = 0; renderLibrary(); }
+function pick(i) { selected = i; openLibrary(false); render(); }
+function moveLibrary(dx, dy) {
+  const list = libraryGames(); if (!list.length) return;
+  const grid = document.getElementById('grid');
+  const cols = Math.max(1, Math.round(grid.clientWidth / 194));
+  libraryFocus = Math.min(list.length - 1, Math.max(0, libraryFocus + dx + dy * cols));
+  renderLibrary();
+}
+async function removeLibrary(dir) { await call('remove-library', { dir }); await load(); toast('Library folder removed.'); }
+
+let addKind = 'library';
+function setAddKind(kind) {
+  addKind = kind;
+  document.querySelectorAll('#addkind .tab').forEach(b => b.classList.toggle('on', b.dataset.kind === kind));
+  document.getElementById('addhint').textContent = kind === 'library'
+    ? 'A folder with one game in each of its folders: each one with a game_*.exe in it is added, and new ones show up by themselves.'
+    : 'The folder of one Xbox Series game: the one with its game_*.exe (and MicrosoftGame.Config).';
+  document.getElementById('addpath').placeholder = kind === 'library' ? 'I:\\Games' : 'I:\\Games\\MyGame';
+}
 
 function optRow(label, hint, key, values, labels, disabled) {
   const o = state.options;
@@ -263,7 +369,7 @@ function renderPane() {
       <button class="link" onclick="prepare()">Prepare shaders + pipelines</button>
       <button class="link" onclick="call('open-logs')">Logs folder</button>
       <button class="link" onclick="call('open-victory')">VIctory folder</button>
-      ${g ? `<button class="link" onclick="removeGame()">Remove from library</button>` : ''}
+      ${g && g.from === 'added' ? `<button class="link" onclick="removeGame()">Remove from library</button>` : ''}
       <button class="link" onclick="openPane(false)">Close</button>
     </div>`;
 }
@@ -280,13 +386,15 @@ function openPane(open) { paneOpen = open; document.getElementById('pane').class
 function toggleActivity(open) {
   const a = document.getElementById('activity'); const now = open ?? !a.classList.contains('open'); a.classList.toggle('open', now);
 }
-function showAdd(open) { document.getElementById('add').classList.toggle('open', open); if (open) setTimeout(() => document.getElementById('addpath').focus(), 50); }
+function showAdd(open) { document.getElementById('add').classList.toggle('open', open); if (open) { setAddKind(addKind); setTimeout(() => document.getElementById('addpath').focus(), 50); } }
 
 async function addGame() {
   const dir = document.getElementById('addpath').value;
-  const r = await call('add-game', { dir });
+  const r = await call(addKind === 'library' ? 'add-library' : 'add-game', { dir });
   if (!r.ok) { toast(r.error || 'Could not add it.'); return; }
-  showAdd(false); await load(); selected = state.games.length - 1; render();
+  showAdd(false); await load();
+  if (addKind === 'library') { toast(`Library folder added: ${r.games} game${r.games === 1 ? '' : 's'} found.`); openLibrary(true); }
+  else { selected = state.games.length - 1; render(); }
 }
 async function removeGame() {
   const g = state.games[selected]; if (!g) return;
@@ -331,8 +439,18 @@ setInterval(tick, 10000); tick();
 function move(d) { if (!state.games.length) return; selected = (selected + d + state.games.length) % state.games.length; render(); }
 document.addEventListener('keydown', e => {
   if (document.getElementById('add').classList.contains('open')) { if (e.key === 'Escape') showAdd(false); if (e.key === 'Enter') addGame(); return; }
+  if (libraryOpen) {
+    if (e.key === 'ArrowRight') moveLibrary(1, 0);
+    else if (e.key === 'ArrowLeft') moveLibrary(-1, 0);
+    else if (e.key === 'ArrowDown') moveLibrary(0, 1);
+    else if (e.key === 'ArrowUp') moveLibrary(0, -1);
+    else if (e.key === 'Enter') { const list = libraryGames(); if (list.length) pick(list[libraryFocus]); }
+    else if (e.key === 'Escape' || e.key === 'Backspace') openLibrary(false);
+    return;
+  }
   if (e.key === 'ArrowRight') move(1);
   else if (e.key === 'ArrowLeft') move(-1);
+  else if (e.key === 'ArrowDown' || e.key.toLowerCase() === 'l') openLibrary(true);
   else if (e.key === 'Enter' && document.activeElement === document.body) game.running ? stopGame() : play();
   else if (e.key === 'Escape') { openPane(false); toggleActivity(false); }
 });
@@ -345,10 +463,21 @@ function readPads() {
     const was = pads[p.index] || [];
     const now = p.buttons.map(b => b.pressed);
     const pressed = i => now[i] && !was[i];
-    if (pressed(15) || (p.axes[0] > .6 && !(was.axis > .6))) move(1);
-    if (pressed(14) || (p.axes[0] < -.6 && !(was.axis < -.6))) move(-1);
-    if (pressed(0)) { if (paneOpen) {} else game.running ? null : play(); }
-    if (pressed(1)) { openPane(false); toggleActivity(false); showAdd(false); }
+    const right = pressed(15) || (p.axes[0] > .6 && !(was.axis > .6)), left = pressed(14) || (p.axes[0] < -.6 && !(was.axis < -.6));
+    if (libraryOpen) {
+      if (right) moveLibrary(1, 0);
+      if (left) moveLibrary(-1, 0);
+      if (pressed(13)) moveLibrary(0, 1);
+      if (pressed(12)) moveLibrary(0, -1);
+      if (pressed(0)) { const list = libraryGames(); if (list.length) pick(list[libraryFocus]); }
+      if (pressed(1)) openLibrary(false);
+    } else {
+      if (right) move(1);
+      if (left) move(-1);
+      if (pressed(13)) openLibrary(true);
+      if (pressed(0)) { if (!paneOpen && !game.running) play(); }
+      if (pressed(1)) { openPane(false); toggleActivity(false); showAdd(false); }
+    }
     if (pressed(3)) openPane(!paneOpen);
     if (pressed(8)) toggleActivity();
     now.axis = p.axes[0];

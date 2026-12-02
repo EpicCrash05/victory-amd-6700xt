@@ -77,7 +77,13 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-01 (last updated 22:46 US Eastern)
+### 2026-12-01 (last updated 22:51 US Eastern)
+
+- **VIctory Launcher: My library.** A library folder (a folder full of games) is searched one
+  folder deep: each folder in it with a `game_*.exe` is a game, and new ones show up by themselves.
+  Every game is listed under My library, a grid with a tab per folder; the home row is now "Jump
+  back in", most recently played first, with My library and Add tiles. Note: playing still runs
+  with all logging off.
 
 - **VIctory Launcher** (`VIctory Launcher.cmd`, source in `launcher-app/`): a game library styled
   after the Xbox Series home, showing each game's own art and details from its folder
