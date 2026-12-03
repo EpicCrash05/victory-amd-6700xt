@@ -99,6 +99,8 @@ pub mod shader_cache;
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]
+mod ownership;
+#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
 mod tiles;

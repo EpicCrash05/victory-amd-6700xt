@@ -50,6 +50,9 @@ Start-Sleep 3
 $presses = @()
 for ($i = 0; $i -lt 10 -and -not $p.HasExited; $i++) {
     $p.Refresh(); if ($p.MainWindowTitle -notmatch ' (11|13) draws') { break }
+    # A bare Alt tap first: Windows refuses to hand the foreground over while another window (an app that just
+    # showed something) holds it, and a key event lifts that lock (focus=False otherwise, stuck at the title).
+    [W.K]::keybd_event(0x12, 0x38, 0, [UIntPtr]::Zero); [W.K]::keybd_event(0x12, 0x38, 2, [UIntPtr]::Zero)
     $ws = New-Object -ComObject WScript.Shell; $null = $ws.AppActivate($p.Id); [W.K]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; Start-Sleep -Milliseconds 300
     [W.K]::keybd_event(0x0D, 0x1C, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 450; [W.K]::keybd_event(0x0D, 0x1C, 2, [UIntPtr]::Zero)
     Start-Sleep 6; $p.Refresh()

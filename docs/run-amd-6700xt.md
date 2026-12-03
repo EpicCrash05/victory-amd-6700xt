@@ -1856,3 +1856,53 @@ seconds and loads only story content: its online part is a client of Rockstar's 
 - **Phone calls had no caller voice:** `dsp.rs` returned silence for every DSP convolution stream, and the game plays phone, TV and underwater voices through that stream (same bug as vesper#6). Ported the host-side convolution (101Leafy fast-forward: `dsp_convolve.rs` partitioned FFT convolver plus `dsp/convolve.rs`, the trustno1 #77 mono mode). The multiply now covers only the lower half of each spectrum (conjugate symmetry), the input history is a ring, and scratch buffers are reused. `VICTORY_DSP_CONVOLVE=0` turns it off, `=mono` selects the #77 mode only, and `VICTORY_DSP_GAIN` scales mono mode. All 12 DSP unit tests pass, including a comparison against a direct convolution.
 - **au1** (same sweep with the convolver on): stable for 7 min. 9 convolution shapes are computed on the PC and none play silence. Minutes 4–7: 27.3 / 27.3 / 27.2 / 27.4 fps against the 27.5–27.7 baseline, about 1% lower, near noise. Not checked by ear yet: a phone call needs to be heard in game.
 - **The generic convolver made audio worse** (user report: popping, and the game audio mostly missing). `dsp_convolve.rs` reads the response as plain blocks. The retail title's response is overlapped 2048-sample windows followed by a schedule block starting 0xFFFFACE1, which is a NaN as a float, so NaNs reached the mix. The default is now the #77 mono convolver (`dsp/convolve.rs`), which reads that layout and skips the trailer. Every stream the game opens is mono with 1024-frame blocks. A last guard zeroes non-finite samples and clamps the output to ±4. `VICTORY_DSP_CONVOLVE=all` brings back the generic convolver, `=0` turns convolution off. **au2** (4 min sweep): stable at about 27 fps, 10 stream shapes computed, none silent. Confirmed by ear: the caller can be heard in phone calls (user, 2026-12-02).
+- **Texture hash every 64th frame (tiadiff 6ea9c0f82, `VICTORY_TEXTURE_HASH_EVERY`, default stays 8):** on an RTX 5070 Ti it took the hash pass from 6.0 to 2.5 ms a frame. Here, same build, 7 min camera sweep, minutes 4–7: h8 27.2 / 27.4 / 27.5 / 27.6 fps, h64b 27.6 / 27.4 / 27.5 / 27.4. That's no gain, and frames over 50 ms were 5–7 per minute against 2–3, which is likely noise. The first h64 run (26.5–26.8 fps, 10–16 slow frames per minute) had a screenshot taken every 31 s through the whole run. That cost about 0.8 fps, so take screenshots only in a run that isn't being measured. The hash pass is not what slows our submitting thread.
+
+### 2026-12-03 (night): null-descriptor copies, native FSR for frame generation
+
+- **Null descriptors made once and copied (`VICTORY_NULL_COPY=1`, Keel62155/VIctoryUnified 5.0.2; now off by default):** their open-world count was 13,500 of 16,000 descriptors per frame as nulls, each a fresh `Create*View`. Here, 7 min camera sweep, minutes 4–7: nc1 (copies) 26.0 / 26.1 / 26.7 / 26.6 fps against nc0 27.6 / 27.7 / 27.9 / 28.0. A consistent 1.3 fps loss: on this AMD driver `CopyDescriptorsSimple` costs more than creating the null descriptor. Their `VICTORY_NOTE_SKIP` (lock-free slot bitsets) is already in our tree.
+- **Frame generation without upscaling (a "native" FSR preset, render size equal to output): dropped.** Frame generation needs the depth and motion vectors the title hands its upscaler, which we only see when the PC FidelityFX serves it. Series S with SDK mode 0 (nf1), quality's mode at scale 1 (nf2) and at scale 0.99 (nf3) all crashed the title half a second after the upscaler context was made (crash report to backtrace.io, blocked). qf1 (Series S quality FSR + frame generation, the existing preset) still gets into the game on this build. The other way (catch depth and motion from the console upscaler's own call) is not tried.
+- **qf1 numbers (Series S, PC FSR 4 quality + frame generation, 4 min):** about 138 frames prepared per 5 s, i.e. 27.6 rendered fps, the same as the FSR-off baseline (nc0 27.6–28.0). Frame generation roughly doubles what is shown. On Series S, quality is the same 1280x720 → 1080p the console's own FSR already does, so this preset is effectively "frame generation at no rendered cost" with the game's usual render size.
+
+### 2026-12-03 (late night): PC-native memory (ReBAR placement), all switches on, and the black face
+
+- **`VICTORY_PC_MEMORY=1` (new, off by default; ported from Keel62155/VIctoryUnified 5.0.2 `ownership.rs`, steps 2 and 2b):** title buffers made without unordered access (shaders cannot write them) get their one-sided copy in a `GPU_UPLOAD` (Resizable BAR) buffer instead of the PC's memory; one no title copy has filled yet goes there before a two-sided card copy is tried. `VICTORY_PC_MEMORY_BAR_MB` (2048), `VICTORY_PC_MEMORY_BAR_FIRST` (on). Title copies mark the 64 KiB blocks they write (`defer_copy`, `place.rs`); a line with the memory line counts placements and late copies into placed buffers (0.001 MB a frame). Series S, 7 min sweep, minutes 4-7: pm0 (off) 27.1 / 27.7 / 27.7 / 27.6, pm1 (on) 28.2 / 28.1 / 28.4 / 28.4: **+0.7 fps**, 1,832 buffers (117 MB) placed, slowest frame 698 -> 252 ms.
+- **Every optional switch on (all1, Series S):** 29.6 / 29.1 / 29.3 / 29.5 (at the 30 cap). Series X (xb0 22.5-22.9, xall 23.7-23.9). But on Series X Jason's face turned black partway through (seen by the user in xall).
+- **Bisect with OBS recordings (face crops every 15 s):** half A (TEXTURE_HASH_EVERY=64, SEND_CHANGED, WINDOWS_OWN, WINDOW_KB=1024) black from ~3:15; without the texture switch (bxo) black from 2:15; SEND_CHANGED alone (bxs3) clean; WINDOW_KB=1024 alone (bxk2) clean; **WINDOWS_OWN=1 alone (bxw2) black from ~2:45, and lit buildings go dark.** WINDOWS_OWN alone was also slower (20-21.7 fps last readings against 22.5); it stays out.
+- All on without WINDOWS_OWN (xall2, Series X): 22.8 / 22.7 / 22.9 / 22.6, the same as xb0: the Series X gain went with WINDOWS_OWN (and its broken picture).
+- Trial harness: `trial-amd.ps1` now taps Alt before taking the foreground (Windows refused it while another app had just shown something: `focus=False`, the run stuck at the title screen).
+
+**Series X, no FSR, A-B-B-A (xa1–xa4), all switches on except WINDOWS_OWN** (PC_MEMORY, BAR 2048, WINDOWS_BAR 1024,
+WINDOW_KB 1024, TEXTURE_HASH_EVERY 64, NULL_COPY, SEND_CHANGED, QUIET_WAITS, GROUP_NARROW), minutes 4–7:
+base 21.51 / 21.76, all-on 22.67 / 22.91 → **+1.15 fps (+5%)**, stable in all four. Next: copy filter (cf1–cf4) on top.
+
+**Copy filter (ported from ReZOnGithub/VIctory-lap 0388407a6, `VICTORY_COPY_FILTER=1`, opt-in)**, Series X all-on,
+A-B-B-A cf1–cf4, minutes 4–7: off 23.10 / 22.54, on 23.10 / 22.93 → +0.2, within drift. It does leave out ~90% of
+what it looks at (≈22 of 25 MB per log line, nothing left out wrongly), but the card is at 99% so the copy isn't
+what holds the frame back here. Kept as a switch, off by default.
+
+**Picture check, all on except WINDOWS_OWN (Series X, xrec3, OBS-recorded):** stable 7 min, face lit throughout, no
+white or black screens apart from the loading screen. QUIET_WAITS / GROUP_NARROW are clean in this build.
+(Harness note: a click from the screen-control tool keeps Windows from handing the game the foreground for a few
+minutes afterwards; start OBS recording well before the run, or leave it recording across runs.)
+
+**New defaults (play-amd.ps1, no-ray-tracing presets only):** the switches above. **F1 menu toggle:** launcher
+option "In-game F1 menu" (menu-amd option 17) sets VICTORY_MENU=0; checked in-game (menu0: no menu even with
+VICTORY_MENU_OPEN=1; menu1: the menu opens).
+
+### 2026-12-03 morning: every launcher preset with the new defaults (m1–m6, 7-min camera sweeps, minutes 4–7, rendered fps)
+
+| Preset | 2026-12-01 | Now | |
+|---|---|---|---|
+| 1 Series X, ray tracing | 8.7 | 8.2 / 8.6 | m1 6.4 was a bad run; repeats m1b, m1b2 |
+| 2 Series S, ray tracing | 12.4 / 14.6 | 14.4 | within its usual spread |
+| 3 Series X, no ray tracing | 19.3 | **23.3** | new switches |
+| 4 Series S, no ray tracing | 22.5 | **27.9** | new switches |
+| 5 Series X, FSR 4 performance + frame generation | 11.4 | **14.8** | new switches |
+| 6 Series S, FSR 4 quality + frame generation | 23.1 | **27.3** | new switches |
+
+All six stable for 7 minutes.
+
+The new switches with ray tracing, A-B then B-A: Series X m1p 10.09, m1p2 7.93 against m1b 8.22, m1b2 8.58; Series S
+m2p 13.48 against m2 14.38. No gain: ray tracing runs spread 6.4-10.1 fps on the same settings. Ray tracing presets left
+as they were.

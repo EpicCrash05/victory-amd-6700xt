@@ -199,7 +199,7 @@ fn game_info(index: usize, dir: &str) -> Value {
 fn options() -> Value {
     let mut o = json!({
         "Console": "series-s", "RayTracing": false, "Output": "1080p", "RenderScale": "default",
-        "Fsr": "off", "FrameGen": false, "FsrVersion": "4", "Relay": true, "Build": false, "Logging": false
+        "Fsr": "off", "FrameGen": false, "FsrVersion": "4", "Relay": true, "Build": false, "Logging": false, "F1Menu": true
     });
     if let Some(saved) =
         std::fs::read_to_string(data_dir().join("launcher.json")).ok().and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
@@ -296,6 +296,10 @@ fn more(o: &Value) -> String {
     }
     if o["Logging"].as_bool() == Some(true) {
         parts.push("VICTORY_LOG='info'".into());
+    }
+    // The in-game F1 settings menu off: F1 does nothing in the game.
+    if o["F1Menu"].as_bool() == Some(false) {
+        parts.push("VICTORY_MENU='0'".into());
     }
     format!("@{{{}}}", parts.join(";"))
 }

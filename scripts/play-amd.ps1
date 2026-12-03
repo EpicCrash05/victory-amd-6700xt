@@ -139,6 +139,15 @@ if (-not $NoRayTracing -and $Console -eq 'series-x' -and -not $settings.Contains
 # Series S 24.4 and 24.8 fps (tc0, tc1) against 24.0 (pc1), the slowest tenth 17.6 and 18.1 against 14.2, frames over
 # 100 ms 102 and 130 against 177 in four minutes, the same picture (recorded). With ray tracing worse (tcx): left on.
 if ($NoRayTracing) { $settings.VICTORY_TEXTURE_CATCHUP = '0' }
+# Without ray tracing: the card-side buffers the CPU only writes go to ReBAR memory (VICTORY_PC_MEMORY), the window
+# and upload switches on. Series S 29.4 fps (all1, at the cap) against 27.5; Series X A-B-B-A 22.67 / 22.91 against
+# 21.51 / 21.76 (xa1-xa4), picture clean (recorded, xrec3). Not WINDOWS_OWN (black faces, slower alone).
+# Ray tracing not measured with these yet: left as it was.
+if ($NoRayTracing) {
+    $settings.VICTORY_PC_MEMORY = '1'; $settings.VICTORY_PC_MEMORY_BAR_MB = '2048'; $settings.VICTORY_WINDOWS_BAR_MB = '1024'
+    $settings.VICTORY_WINDOW_KB = '1024'; $settings.VICTORY_TEXTURE_HASH_EVERY = '64'; $settings.VICTORY_NULL_COPY = '1'
+    $settings.VICTORY_SEND_CHANGED = '1'; $settings.VICTORY_QUIET_WAITS = '1'; $settings.VICTORY_GROUP_NARROW = '1'
+}
 if ($NoAmbient) { $settings.VICTORY_AMBIENT = '0' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 if ($ShowSettings) { $settings.GetEnumerator() | Sort-Object Name | Format-Table -AutoSize | Out-String | Write-Host; "console: $Console"; return }

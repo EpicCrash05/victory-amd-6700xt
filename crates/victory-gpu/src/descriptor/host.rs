@@ -5282,6 +5282,79 @@ pub(crate) fn placed_texture(view: &View) -> Option<View> {
     Some(View::Shader(texture as usize, desc[..10].try_into().ok()))
 }
 
+// Null descriptors made once, copied after (`VICTORY_NULL_COPY=1`; off: made each
+// time, as before; Keel62155/VIctoryUnified 5.0.2). Of some 16,000 records a
+// heap round makes a frame in the open world, most were nulls (their run of
+// 2026-11-29: 13,500), each a `Create*View` the driver encodes anew: the
+// same few descriptors, whatever slot they go to. Each kind is made once in
+// a heap the card does not see and copied (`CopyDescriptorsSimple`) where it
+// was made before: the same bytes, into the same slot.
+
+/// Kinds of null descriptors: a 2D view, a raw buffer view, texture views by
+/// the title's dimension (2 to 10), a constant buffer view, unordered views of
+/// a buffer and by dimension.
+const NULL_VIEW: usize = 0;
+const NULL_BUFFER: usize = 1;
+const NULL_CONSTANT: usize = 11;
+const NULL_UAV_BUFFER: usize = 12;
+const NULL_UAV: usize = 13;
+/// Dimensions 0 to 14, and none.
+const NULL_UAV_DIMENSIONS: usize = 16;
+const NULL_KINDS: usize = NULL_UAV + NULL_UAV_DIMENSIONS;
+
+fn null_copy_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // Off by default: on the RX 6700 XT the copies cost 1.3 fps (nc1 26.0-26.7 against nc0 27.6-28.0,
+    // minutes 4-7 of the camera sweep, 2026-12-03). `VICTORY_NULL_COPY=1` turns them on.
+    *ON.get_or_init(|| std::env::var_os("VICTORY_NULL_COPY").is_some_and(|v| v == "1"))
+}
+
+/// Writes the null descriptor of kind `key` at `at`: copied from the one `make`
+/// made once (or made there, without the copies).
+fn null_cached(key: usize, at: D3D12_CPU_DESCRIPTOR_HANDLE, make: impl FnOnce(D3D12_CPU_DESCRIPTOR_HANDLE)) {
+    struct Nulls {
+        _heap: ID3D12DescriptorHeap,
+        start: usize,
+        step: usize,
+        made: [std::sync::OnceLock<()>; NULL_KINDS],
+    }
+    // SAFETY: descriptor heaps are free-threaded; each slot is written once,
+    // inside its `OnceLock`, before any copy reads it.
+    unsafe impl Send for Nulls {}
+    // SAFETY: as above.
+    unsafe impl Sync for Nulls {}
+    static NULLS: std::sync::OnceLock<Option<Nulls>> = std::sync::OnceLock::new();
+    let nulls = NULLS.get_or_init(|| {
+        if !null_copy_on() {
+            return None;
+        }
+        let host = host()?;
+        // SAFETY: plain heap creation.
+        let heap: ID3D12DescriptorHeap = unsafe {
+            host.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: NULL_KINDS as u32,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                NodeMask: 0,
+            })
+        }
+        .ok()?;
+        // SAFETY: a live heap.
+        let start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
+        // SAFETY: plain query.
+        let step = unsafe { host.device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) } as usize;
+        Some(Nulls { _heap: heap, start, step, made: [const { std::sync::OnceLock::new() }; NULL_KINDS] })
+    });
+    let (Some(nulls), Some(host)) = (nulls.as_ref().filter(|_| key < NULL_KINDS), host()) else {
+        return make(at);
+    };
+    let from = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: nulls.start + key * nulls.step };
+    nulls.made[key].get_or_init(|| make(from));
+    // SAFETY: a slot of a heap of ours the card does not see, made above, into
+    // a slot where the descriptor was made before.
+    unsafe { host.device.CopyDescriptorsSimple(1, at, from, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) };
+}
+
 /// A null view of the kind `view` is, for a slot whose view the host
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
@@ -5310,30 +5383,39 @@ fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
             return null_like(desc[..10].try_into().unwrap_or(&[0; 10]), at);
         }
         View::Constant(..) => {
-            let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC::default();
-            // SAFETY: a slot of our heap; a zero location makes a null view.
-            return unsafe { host.device.CreateConstantBufferView(Some(&desc), at) };
+            return null_cached(NULL_CONSTANT, at, |at| {
+                let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC::default();
+                // SAFETY: a slot of a heap of ours; a zero location makes a null view.
+                unsafe { host.device.CreateConstantBufferView(Some(&desc), at) };
+            });
         }
         _ => return null_view(at),
     };
-    let desc = if buffer {
-        D3D12_UNORDERED_ACCESS_VIEW_DESC {
-            Format: DXGI_FORMAT_R32_UINT,
-            ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
-            ..Default::default()
-        }
+    let key = if buffer {
+        NULL_UAV_BUFFER
     } else {
-        null_uav_desc(dimension)
+        NULL_UAV + dimension.map_or(NULL_UAV_DIMENSIONS - 1, |d| (d as usize).min(NULL_UAV_DIMENSIONS - 2))
     };
-    // SAFETY: a slot of our heap; a null resource is allowed with a desc.
-    unsafe {
-        host.device.CreateUnorderedAccessView(
-            None::<&ID3D12Resource>,
-            None::<&ID3D12Resource>,
-            Some(&desc),
-            at,
-        )
-    };
+    null_cached(key, at, |at| {
+        let desc = if buffer {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R32_UINT,
+                ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                ..Default::default()
+            }
+        } else {
+            null_uav_desc(dimension)
+        };
+        // SAFETY: a slot of a heap of ours; a null resource is allowed with a desc.
+        unsafe {
+            host.device.CreateUnorderedAccessView(
+                None::<&ID3D12Resource>,
+                None::<&ID3D12Resource>,
+                Some(&desc),
+                at,
+            )
+        };
+    });
 }
 
 /// A null texture UAV of the title's view dimension (1D, 1D or 2D arrays,
@@ -5379,6 +5461,10 @@ fn null_uav_desc(dimension: Option<u32>) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
 /// A buffer view that reads zeros (raw, as translated shaders mostly read
 /// buffers).
 fn null_buffer_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    null_cached(NULL_BUFFER, at, make_null_buffer_view);
+}
+
+fn make_null_buffer_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R32_TYPELESS,
@@ -5406,24 +5492,28 @@ fn null_like(words: &[u32; 10], at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     if !TEXTURES.contains(&words[1]) {
         return null_view(at);
     }
-    let Some(host) = host() else { return };
-    // One mip, one slice or cube, plane 0: fields a null view still checks.
-    let mut w = [0u32; 10];
-    w[1] = words[1];
-    match words[1] {
-        6 => {}
-        7 => w[5] = 1,
-        3 | 5 | 10 => (w[5], w[7]) = (1, 1),
-        _ => w[5] = 1,
-    }
-    let mut desc = srv_desc(&w);
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    // SAFETY: a slot of our heap; a null resource is allowed with a desc.
-    unsafe {
-        host.device
-            .CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at)
-    };
+    // (What is made depends on the dimension alone.)
+    let dimension = words[1];
+    null_cached(dimension as usize, at, |at| {
+        let Some(host) = host() else { return };
+        // One mip, one slice or cube, plane 0: fields a null view still checks.
+        let mut w = [0u32; 10];
+        w[1] = dimension;
+        match dimension {
+            6 => {}
+            7 => w[5] = 1,
+            3 | 5 | 10 => (w[5], w[7]) = (1, 1),
+            _ => w[5] = 1,
+        }
+        let mut desc = srv_desc(&w);
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        // SAFETY: a slot of a heap of ours; a null resource is allowed with a desc.
+        unsafe {
+            host.device
+                .CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at)
+        };
+    });
 }
 
 /// A view that reads zeros, for slots whose view the host cannot make.
@@ -5431,6 +5521,10 @@ fn null_like(words: &[u32; 10], at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 /// view; null buffer views there did not stop the world's low-address
 /// page faults (2026-11-24, run w10), so they are not the cause.
 fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    null_cached(NULL_VIEW, at, make_null_view);
+}
+
+fn make_null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,

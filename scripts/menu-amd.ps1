@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $saved = Join-Path $env:LOCALAPPDATA 'victory-belobug\launcher.json'
 
-$o = [ordered]@{ Console = 'series-x'; RayTracing = $true; Output = '1440p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false; FsrVersion = '4'; Relay = $true; Build = $false; Logging = $false }
+$o = [ordered]@{ Console = 'series-x'; RayTracing = $true; Output = '1440p'; RenderScale = 'default'; Fsr = 'off'; FrameGen = $false; FsrVersion = '4'; Relay = $true; Build = $false; Logging = $false; F1Menu = $true }
 if (Test-Path $saved) {
     try {
         $j = Get-Content $saved -Raw | ConvertFrom-Json
@@ -79,6 +79,8 @@ function Get-More {
     if ($o.Console -eq 'series-x' -and $o.Fsr -eq 'off' -and $o.RenderScale -ne 'default') { $more.VICTORY_RENDER_SCALE = "$($o.RenderScale)" }
     # Playing runs with no log (more frames); a long debug run turns it back on.
     if ($o.Logging) { $more.VICTORY_LOG = 'info' }
+    # The in-game F1 settings menu (option 17): off, F1 does nothing in the game.
+    if (-not $o.F1Menu) { $more.VICTORY_MENU = '0' }
     $more
 }
 
@@ -107,10 +109,11 @@ function Show-Menu {
     Show-Line '14' 'Relay (send work ahead)' $(if ($o.Relay) { 'on (faster)' } else { 'off' })
     Show-Line '15' 'Rebuild VIctory first' $(if ($o.Build) { 'yes' } else { 'no' })
     Show-Line '16' 'Logging (debug runs)' $(if ($o.Logging) { 'on (log in %LOCALAPPDATA%\victory-belobug\logs; costs some fps)' } else { 'off (most fps)' })
+    Show-Line '17' 'In-game F1 settings menu' $(if ($o.F1Menu) { 'on (F1 in the game)' } else { 'off (F1 does nothing)' })
     Write-Host ''
     Show-Line 'P' 'Prepare shaders + pipelines' 'after a new build or driver: no load-in freezes'
     Show-Line 'S' 'Show the settings used' ''
-    Write-Host '        In the game, F1 opens the settings menu (the same choices, and more).' -ForegroundColor DarkGray
+    if ($o.F1Menu) { Write-Host '        In the game, F1 opens the settings menu (the same choices, and more).' -ForegroundColor DarkGray }
     Write-Host '   ' -NoNewline; Write-Host ' Enter' -ForegroundColor Green -NoNewline; Write-Host '  Start the game'
     Show-Line 'Q' 'Quit' ''
     Write-Host ''
@@ -144,6 +147,7 @@ while (-not $start) {
     elseif ($pick -eq '14') { $o.Relay = -not $o.Relay }
     elseif ($pick -eq '15') { $o.Build = -not $o.Build }
     elseif ($pick -eq '16') { $o.Logging = -not $o.Logging }
+    elseif ($pick -eq '17') { $o.F1Menu = -not $o.F1Menu }
     elseif ($pick -eq 'S') {
         & (Join-Path $PSScriptRoot 'play-amd.ps1') -Exe 'x' -Console $o.Console -Relay:$o.Relay -NoRayTracing:(-not $o.RayTracing) -More (Get-More) -ShowSettings
         Read-Host '  Enter to go back' | Out-Null

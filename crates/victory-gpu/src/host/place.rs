@@ -305,6 +305,7 @@ impl HostList {
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
+        crate::shadow::title_copied(dst as usize, len);
         let mut deferred = self.deferred();
         deferred.copies.push(Step::Placed(Placed {
             dst,

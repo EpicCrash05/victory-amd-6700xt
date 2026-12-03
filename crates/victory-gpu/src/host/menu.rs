@@ -109,6 +109,12 @@ fn get(var: &str) -> String {
     std::env::var(var).unwrap_or_default()
 }
 
+/// Whether the F1 menu is there at all (`VICTORY_MENU=0`: not; on by default).
+pub(super) fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MENU").is_none_or(|v| v != "0"))
+}
+
 /// Where the menu saves: the file `VICTORY_MENU_FILE` names; else the one the launcher reads,
 /// `%LOCALAPPDATA%\victory-belobug\victory-settings.txt`.
 fn settings_file() -> Option<std::path::PathBuf> {
@@ -303,7 +309,7 @@ impl Menu {
         // The key thread now: F1 must be seen while the menu is closed.
         let _ = keys();
         // `VICTORY_MENU_OPEN=1`: shown from the start (to look at it in a run nobody presses keys in).
-        if std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
+        if enabled() && std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
         let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
@@ -485,6 +491,11 @@ impl Menu {
     /// A frame was presented: the keys pressed since the last one.
     pub(super) fn frame(&mut self) {
         let pressed = std::mem::take(&mut *keys().lock().unwrap_or_else(|e| e.into_inner()));
+        // `VICTORY_MENU=0` (the launcher's "In-game F1 menu" off): F1 does nothing, the menu never shows.
+        if !enabled() {
+            crate::SETTINGS_MENU_OPEN.store(false, Ordering::Relaxed);
+            return;
+        }
         for vk in pressed {
             let open = Self::open();
             if vk == VK_F1 || (open && vk == VK_ESCAPE) {

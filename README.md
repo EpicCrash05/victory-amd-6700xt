@@ -77,6 +77,29 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-03 (last updated 14:42 US Eastern)
+
+- **Faster without ray tracing: ReBAR placement on by default.** Card-side buffers the CPU only
+  writes now go to ReBAR memory (`VICTORY_PC_MEMORY`, ported from VIctoryUnified), with the
+  upload and window switches on. Every launcher preset was rerun with the new defaults:
+
+  | Preset | Dec 1 | Now |
+  |---|---|---|
+  | Series X, ray tracing | 8.7 | 8.2 / 8.6 |
+  | Series S, ray tracing | 12.4 / 14.6 | 14.4 |
+  | Series X, no ray tracing | 19.3 | 23.3 |
+  | Series S, no ray tracing | 22.5 | 27.9 |
+  | Series X, FSR 4 performance + frame gen | 11.4 | 14.8 |
+  | Series S, FSR 4 quality + frame gen | 23.1 | 27.3 |
+
+  The picture was checked on a recording and is clean. With ray tracing the same switches gave
+  no gain, so those presets are left as they were.
+- **Mod menu setting:** the launcher has an F1 menu on/off option (`VICTORY_MENU=0` turns it off).
+- **Copy filter** (from ReZ's tree, `VICTORY_COPY_FILTER=1`): skips about 90% of copied bytes but
+  gave no fps gain on this card, so it stays opt-in.
+
+Note: playing still runs with all logging off.
+
 ### 2026-12-02 (last updated 14:58 US Eastern)
 
 - **Phone calls: the caller can be heard.** The game plays phone, TV and other in-world speakers
