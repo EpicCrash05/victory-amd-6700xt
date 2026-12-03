@@ -116,6 +116,11 @@ New-Item -ItemType Directory -Force $logs | Out-Null
 $log = Join-Path $logs ("run-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
 Write-Host "Starting $($exe.Name) ($Console$(if ($Relay) { ', relay on' })). Press Enter at the first screen."
 Write-Host "Log: $log"
+# The mod menu DLL (VICTORY_MOD_MENU=1, the launcher's Mod menu setting): injected once in gameplay by a hidden helper.
+if ($More.VICTORY_MOD_MENU -eq '1') {
+    Start-Process powershell.exe -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'mod-menu.ps1')
+}
+$More.Remove('VICTORY_MOD_MENU')
 & (Join-Path $PSScriptRoot 'play-amd.ps1') -Exe $exe.FullName -Console $Console -Relay:$Relay -NoRayTracing:$NoRayTracing -More $More *>&1 |
     Tee-Object -FilePath $log | Out-Null
 $failed = Select-String -Path $log -Pattern 'host GPU failure|unhandled exception' -Quiet

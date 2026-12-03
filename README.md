@@ -77,7 +77,7 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-03 (last updated 14:42 US Eastern)
+### 2026-12-03 (last updated 15:00 US Eastern)
 
 - **Faster without ray tracing: ReBAR placement on by default.** Card-side buffers the CPU only
   writes now go to ReBAR memory (`VICTORY_PC_MEMORY`, ported from VIctoryUnified), with the
@@ -95,6 +95,11 @@ One entry per day of work, newest first. The run-by-run measurements are in
   The picture was checked on a recording and is clean. With ray tracing the same switches gave
   no gain, so those presets are left as they were.
 - **Mod menu setting:** the launcher has an F1 menu on/off option (`VICTORY_MENU=0` turns it off).
+- **Mod menu DLL from the launcher:** a "Mod menu (gta6master)" setting (also option 18 in
+  `Launcher.cmd`) injects the gta6master trainer DLL once the game reaches gameplay; Insert opens it.
+  It is not part of VIctory: build it from [oakboat/gta6master](https://github.com/oakboat/gta6master)
+  and point `mod_menu_dir` in `victory.toml` at its folder (default `mods\gta6master`). Tested: menu
+  up in game, run stable at about 29 fps.
 - **Copy filter** (from ReZ's tree, `VICTORY_COPY_FILTER=1`): skips about 90% of copied bytes but
   gave no fps gain on this card, so it stays opt-in.
 

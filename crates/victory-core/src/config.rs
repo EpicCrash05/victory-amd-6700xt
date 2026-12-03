@@ -42,6 +42,10 @@ struct FilePaths {
     fidelityfx_dir: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    /// The mod menu's folder, read by scripts\mod-menu.ps1 (the launcher's Mod
+    /// menu setting); accepted here so the file still parses.
+    #[allow(dead_code)]
+    mod_menu_dir: Option<PathBuf>,
     #[serde(default)]
     test_titles: Vec<PathBuf>,
 }
