@@ -77,6 +77,16 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-04 (last updated 05:16 US Eastern)
+
+- **ReBAR memory is off by default again.** Yesterday's no-ray-tracing defaults (ReBAR placement
+  and the upload switches) measured faster in the camera-sweep tests, but in real play moving
+  around felt worse and the picture looked worse, and one 83-minute session ended with the device
+  removed (0x887A0001, cause not found yet). They are now a launcher option, "ReBAR memory (no ray
+  tracing)" (option 19 in `Launcher.cmd`, `VICTORY_REBAR_SET=1`), off unless turned on.
+
+Note: playing still runs with all logging off.
+
 ### 2026-12-03 (last updated 15:00 US Eastern)
 
 - **Faster without ray tracing: ReBAR placement on by default.** Card-side buffers the CPU only

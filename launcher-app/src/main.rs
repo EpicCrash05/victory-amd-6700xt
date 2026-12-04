@@ -199,7 +199,7 @@ fn game_info(index: usize, dir: &str) -> Value {
 fn options() -> Value {
     let mut o = json!({
         "Console": "series-s", "RayTracing": false, "Output": "1080p", "RenderScale": "default",
-        "Fsr": "off", "FrameGen": false, "FsrVersion": "4", "Relay": true, "Build": false, "Logging": false, "F1Menu": true, "ModMenu": false
+        "Fsr": "off", "FrameGen": false, "FsrVersion": "4", "Relay": true, "Build": false, "Logging": false, "F1Menu": true, "ModMenu": false, "Rebar": false
     });
     if let Some(saved) =
         std::fs::read_to_string(data_dir().join("launcher.json")).ok().and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
@@ -302,6 +302,10 @@ fn more(o: &Value) -> String {
         parts.push("VICTORY_MENU='0'".into());
     }
     // The mod menu DLL (gta6master) injected once the game is in gameplay (scripts\mod-menu.ps1).
+    // ReBAR memory and the upload switches without ray tracing (off by default; scripts\play-amd.ps1).
+    if o["Rebar"].as_bool() == Some(true) {
+        parts.push("VICTORY_REBAR_SET='1'".into());
+    }
     if o["ModMenu"].as_bool() == Some(true) {
         parts.push("VICTORY_MOD_MENU='1'".into());
     }

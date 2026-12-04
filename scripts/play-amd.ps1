@@ -142,8 +142,10 @@ if ($NoRayTracing) { $settings.VICTORY_TEXTURE_CATCHUP = '0' }
 # Without ray tracing: the card-side buffers the CPU only writes go to ReBAR memory (VICTORY_PC_MEMORY), the window
 # and upload switches on. Series S 29.4 fps (all1, at the cap) against 27.5; Series X A-B-B-A 22.67 / 22.91 against
 # 21.51 / 21.76 (xa1-xa4), picture clean (recorded, xrec3). Not WINDOWS_OWN (black faces, slower alone).
-# Ray tracing not measured with these yet: left as it was.
-if ($NoRayTracing) {
+# With ray tracing: no gain (m1-m6). 2026-12-04: off by default again: the user found play while moving around worse and
+# the picture worse, and one session ended with the device removed (0x887A0001) at 83 min. VICTORY_REBAR_SET=1 (the
+# launcher's ReBAR memory option) turns them on.
+if ($NoRayTracing -and $More.VICTORY_REBAR_SET -eq '1') {
     $settings.VICTORY_PC_MEMORY = '1'; $settings.VICTORY_PC_MEMORY_BAR_MB = '2048'; $settings.VICTORY_WINDOWS_BAR_MB = '1024'
     $settings.VICTORY_WINDOW_KB = '1024'; $settings.VICTORY_TEXTURE_HASH_EVERY = '64'; $settings.VICTORY_NULL_COPY = '1'
     $settings.VICTORY_SEND_CHANGED = '1'; $settings.VICTORY_QUIET_WAITS = '1'; $settings.VICTORY_GROUP_NARROW = '1'
