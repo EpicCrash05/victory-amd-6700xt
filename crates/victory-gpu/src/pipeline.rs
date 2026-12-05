@@ -380,12 +380,66 @@ pub(crate) fn builder_rests(why: &'static str) {
     }
 }
 
+#[cfg(windows)]
+fn builder_allowed() -> bool {
+    static ALLOWED: OnceLock<bool> = OnceLock::new();
+    *ALLOWED.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1"))
+}
+
+/// Whether the structure builder is on and whole, whatever the frame
+/// ([`build_this_frame`] aside): the title's rays find structures.
+#[cfg(windows)]
+pub(crate) fn builder_built() -> bool {
+    builder_allowed() && {
+        let b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
+        b.whole && b.off != b.pipelines.len()
+    } || builder_runs()
+}
+
+/// `VICTORY_BVH_BUILD_EVERY=<n>` (unset or 1: every frame): the structure
+/// builder runs in one frame of every n; in the others all of its stages are
+/// left out, as when it rests ([`builder_rests`]), and the walkers read the
+/// structures the last built frame left. `play-amd.ps1` sets 2 with ray
+/// tracing (run bc2: 16.1 fps against 13.7, the picture the same; 4 gives 19.7
+/// but specks on characters, shadow rays meeting a pose up to 3 frames old).
+/// The F1 menu changes it at once ([`set_build_every`]).
+#[cfg(windows)]
+fn build_every() -> &'static std::sync::atomic::AtomicU64 {
+    static EVERY: OnceLock<std::sync::atomic::AtomicU64> = OnceLock::new();
+    EVERY.get_or_init(|| {
+        let n = parse_every(&std::env::var("VICTORY_BVH_BUILD_EVERY").unwrap_or_default());
+        if n > 1 {
+            tracing::info!(every = n, "the ray-tracing structure builder runs one frame in {n} (VICTORY_BVH_BUILD_EVERY)");
+        }
+        std::sync::atomic::AtomicU64::new(n)
+    })
+}
+
+#[cfg(windows)]
+fn parse_every(v: &str) -> u64 {
+    v.trim().parse::<u64>().unwrap_or(1).clamp(1, 8)
+}
+
+/// Changes [`build_every`] in this run (the F1 menu; empty: every 2nd frame,
+/// `play-amd.ps1`'s default with ray tracing).
+#[cfg(windows)]
+pub(crate) fn set_build_every(spec: &str) {
+    let n = if spec.trim().is_empty() { 2 } else { parse_every(spec) };
+    build_every().store(n, std::sync::atomic::Ordering::Relaxed);
+    tracing::info!(every = n, "the ray-tracing structure builder's rate changed from the F1 menu");
+}
+
+#[cfg(windows)]
+fn build_this_frame() -> bool {
+    let every = build_every().load(std::sync::atomic::Ordering::Relaxed).max(1);
+    every == 1 || crate::frame::current() % every == 0
+}
+
 /// At a dispatch of a builder pipeline: whether the builder runs (see
 /// [`Builder`]).
 #[cfg(windows)]
 pub(crate) fn builder_runs() -> bool {
-    static ALLOWED: OnceLock<bool> = OnceLock::new();
-    if !*ALLOWED.get_or_init(|| std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1")) {
+    if !builder_allowed() {
         return false;
     }
     let mut b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -393,7 +447,7 @@ pub(crate) fn builder_runs() -> bool {
         return false;
     }
     if b.whole {
-        return true;
+        return build_this_frame();
     }
     let missing: Vec<String> = b.pipelines.iter().filter(|p| !make::now(p)).map(|p| make::hashes(p)).collect();
     if !missing.is_empty() {

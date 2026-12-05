@@ -1906,3 +1906,29 @@ All six stable for 7 minutes.
 The new switches with ray tracing, A-B then B-A: Series X m1p 10.09, m1p2 7.93 against m1b 8.22, m1b2 8.58; Series S
 m2p 13.48 against m2 14.38. No gain: ray tracing runs spread 6.4-10.1 fps on the same settings. Ray tracing presets left
 as they were.
+
+### 2026-12-05 13:12 ET: ray tracing, building the structures every Nth frame (VICTORY_BVH_BUILD_EVERY)
+
+All runs: Series S, relay, RT on, `VICTORY_PIPELINE_WAIT_MS=30`, the same start save, 7-minute camera sweeps, minutes 4-7, all stable.
+
+- **Where RT's card time goes.**
+  - `VICTORY_GPU_TIMING=1`: the title's lists take 70.6 ms a frame on the card with RT (tr1), against 54.4 ms without (tr0).
+  - `VICTORY_CARD_TIMES=1` (be1 against be2): the title's compute time is 25.5 ms a frame with the builder every frame, and 18.4 ms with it every 2nd frame. The structure builder's 341 dispatches a frame are about 14 ms of card time.
+- **New `VICTORY_BVH_BUILD_EVERY=<n>`** (`pipeline.rs` `build_this_frame`, off = 1). The structure builder runs in one frame of every n, all stages or none, the same way `builder_rests` already skips a frame. The walkers then read the last built structures. `ambient::on` now asks `builder_built()`, so the RT-off stand-in doesn't switch on and off with it.
+
+| run | builder | fps (min 4-7) | W |
+|---|---|---|---|
+| bc1 | every frame | 13.7 | 149 |
+| bc2 | every 2nd | **16.1** (+17%) | 147 |
+| bc4 | every 4th | **19.7** (+43%) | 152 |
+| wr0 (later baseline) | every frame | 13.3 | 148 |
+
+- **Picture, from unmeasured runs** (screenshots in `screenshots\bvh-every`):
+  - Every 4th frame (bp4): dark specks on the character's forearm and face in the porch close-up. This fits shadow rays meeting a body pose up to 3 frames old.
+  - Every 2nd frame (bq2): the same close-up looks like the baseline (bq1); the specks match the baseline's arm hair.
+  - Wide shots of the house look the same in all of them.
+  - Every 2nd frame is the setting to try in play.
+- In game, F1 (run f, Series S, ray tracing): the RT STRUCTURE UPDATES line under Lighting, changed to every frame,
+  every 4th and back to every 2nd; each change reached the layer at once ("the ray-tracing structure builder's rate
+  changed from the F1 menu" in the log). `play-amd.ps1` now sets every 2nd frame with ray tracing; the line is in
+  `scripts\graphics-settings.txt`, so `Launcher.cmd`'s graphics screen and the VIctory Launcher show it too.

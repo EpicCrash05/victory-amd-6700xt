@@ -77,7 +77,20 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-05 (last updated 11:19 US Eastern)
+### 2026-12-05 (last updated 13:22 US Eastern)
+
+- **Ray tracing about 17% faster: the ray-tracing structures are rebuilt every 2nd frame.**
+  With ray tracing on, the game rebuilds the structures its rays search on the card every frame,
+  about 341 small jobs and roughly 14 ms of card time a frame. They are now rebuilt one frame in
+  two (`VICTORY_BVH_BUILD_EVERY=2`, set by `play-amd.ps1` with ray tracing); in between, the rays
+  use the last structures built. Series S with ray tracing, 7-minute camera sweeps, minutes 4–7:
+  13.7 fps every frame, **16.1** every 2nd frame, 19.7 every 4th frame. Every 2nd frame looked
+  the same as every frame in screenshots. Every 4th frame left dark specks on moving characters
+  (shadow rays meeting a pose up to 3 frames old), so it is a choice, not the default.
+  A new **RT STRUCTURE UPDATES** line under Lighting (Every 2nd frame / Every frame / Every 4th)
+  is in the F1 menu, `Launcher.cmd`'s graphics screen and the VIctory Launcher. In F1 it applies
+  at once (checked in game: every change reached the layer).
+  Note: playing still runs with all logging off.
 
 - **FSR 3.1: the colour is cleaned before the upscaler reads it (untested against the
   artifact).** With FSR 3.1 (`VICTORY_FSR_PROVIDER=3`), surfaces such as curtains and plants

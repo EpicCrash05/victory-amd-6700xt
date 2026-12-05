@@ -512,6 +512,7 @@ impl Menu {
         match var {
             "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "VICTORY_VRS" => crate::vrs::set_live(value),
+            "VICTORY_BVH_BUILD_EVERY" => crate::pipeline::set_build_every(value),
             _ => {}
         }
     }

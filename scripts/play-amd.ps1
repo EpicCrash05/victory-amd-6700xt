@@ -102,6 +102,10 @@ if ($Console -eq 'series-x') { $settings.VICTORY_OUTPUT = '2560x1440' }
 # The title's ray tracing: its structure builder runs (reflections and the rest right; without it they show what
 # is left over). Stable, ~11.8 fps on Series X at 1440p (run 135).
 if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
+# The builder every 2nd frame (2026-12-05, runs bc1/bc2/bc4, Series S, minutes 4-7): 13.7 fps every frame, 16.1 every
+# 2nd (the picture the same in screenshots), 19.7 every 4th (specks on characters). The launchers' and F1's
+# RT STRUCTURE UPDATES line (VICTORY_BVH_BUILD_EVERY) changes it; F1 at once.
+if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILD_EVERY = '2' }
 # With the relay and ray tracing, 48 lists in the air, not 160 (2026-11-29, OBS recordings of the Series X
 # ray-traced boat cutscene, one-frame artifacts counted frame by frame): with 96-160, characters' meshes burst
 # into slabs, the camera smeared and the light jumped for a frame, 34-128 times in 4 minutes; with 48 (twice)
