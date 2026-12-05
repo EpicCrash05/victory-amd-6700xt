@@ -77,7 +77,19 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-05 (last updated 00:33 US Eastern)
+### 2026-12-05 (last updated 11:19 US Eastern)
+
+- **FSR 3.1: the colour is cleaned before the upscaler reads it (untested against the
+  artifact).** With FSR 3.1 (`VICTORY_FSR_PROVIDER=3`), surfaces such as curtains and plants
+  turned purple, and the sky broke into square blocks, in the Lucia deck scene at dusk. With FSR
+  off, the same spot was clean. A small compute pass (`crates/victory-gpu/src/fsr_clean.rs`)
+  now copies the title's colour into a texture of ours before FSR 3.1 reads it, setting NaN to 0
+  and clamping values to 0–65504. FSR 3.1 reads that copy instead. FSR 4 is left alone.
+  `VICTORY_FSR_CLEAN=1` turns the pass on for FSR 4 too, and `=0` turns it off. The cost was
+  within noise in trials. The automated trials never reach that scene, and they showed no purple
+  even without the pass, so the fix is not proven yet. FSR 4 remains the recommended upscaler.
+  The log now says "FSR 3.1, as asked" when 3.1 was chosen, instead of a warning.
+  Note: playing still runs with all logging off.
 
 - **A PC-style graphics settings menu, in game (F1) and in the launcher.** The game's own
   graphics come first, grouped like a PC game: textures (quality, anisotropic filtering,

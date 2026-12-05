@@ -50,6 +50,8 @@ pub mod external;
 pub mod fence;
 pub mod frame;
 pub mod fsr_fg;
+#[cfg(windows)]
+pub mod fsr_clean;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
 #[cfg(windows)]

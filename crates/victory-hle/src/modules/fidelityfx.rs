@@ -237,7 +237,9 @@ pub fn use_host_dir(dir: &Path) -> Result<(), String> {
     let (host, version) = load(dir)?;
     HOST.set(host)
         .map_err(|_| String::from("FidelityFX provider already initialized"))?;
-    if !is_fsr_4_1_2(&version) {
+    if std::env::var("VICTORY_FSR_PROVIDER").is_ok_and(|v| v.trim() == "3") {
+        tracing::info!(version, "FidelityFX: FSR 3.1, as asked (VICTORY_FSR_PROVIDER=3)");
+    } else if !is_fsr_4_1_2(&version) {
         tracing::warn!(
             version,
             "FidelityFX: the SDK offers this adapter no FSR 4.1.2; FSR 3.1 is used in its place (its picture differs from 4's)"
@@ -681,6 +683,7 @@ fn record_dispatch(
     // Alive for the call (the list holds them too).
     let mut textures = Vec::new();
     let mut backing_extents = [None; 7];
+    let mut colour_state = 0;
     for (index, r) in dispatch.resources.iter_mut().enumerate() {
         if r.resource.is_null() {
             continue;
@@ -726,8 +729,21 @@ fn record_dispatch(
             );
             return PARAMETER;
         }
+        if index == 0 {
+            colour_state = wanted.unwrap_or(0);
+        }
         r.resource = texture.as_raw();
         textures.push(texture);
+    }
+    // FSR 3.1: the colour without NaN or out-of-range pixels (`victory_gpu::fsr_clean`), read in its place.
+    let cleaned = if victory_gpu::fsr_clean::wanted(is_fsr_4_1_2(&host.provider_name)) {
+        victory_gpu::fsr_clean::before(list.commands(), &textures[0], colour_state)
+    } else {
+        None
+    };
+    if let Some(clean) = &cleaned {
+        dispatch.resources[0].resource = clean.as_raw();
+        dispatch.resources[0].state = 0x4; // compute read
     }
     once!(info, formats = ?textures.iter().map(|t| {
         // SAFETY: a live texture.
@@ -736,6 +752,9 @@ fn record_dispatch(
     dispatch.list = list.commands().as_raw();
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
+    if let Some(clean) = &cleaned {
+        victory_gpu::fsr_clean::after(list.commands(), clean);
+    }
     if code == OK {
         victory_gpu::external::output_written(output);
         // (`VICTORY_FSR_FRAMEGEN=1`: the frame's depth, motion vectors and camera to AMD's frame generation, on the
