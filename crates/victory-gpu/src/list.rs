@@ -2365,6 +2365,29 @@ fn group_census() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_CENSUS").is_some_and(|v| v == "1"))
 }
 
+/// The census counts the groups [`group_skip`] leaves the wait out of, not those that write
+/// (`VICTORY_GROUP_CENSUS=skipped`).
+fn group_census_skipped() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_CENSUS").is_some_and(|v| v == "skipped"))
+}
+
+/// With [`group_skip`]: a barrier whose access after writes keeps the wait (write after read:
+/// the next pass must not store over what the last one still reads). By default for global and
+/// buffer barriers (a texture's next use moves it to a new state, a transition that waits by
+/// itself); `VICTORY_GROUP_SKIP_WAR=1` for every kind, `=0` not at all (the old skip). 0 = off,
+/// 1 = all, 2 = buffers. Without it, ray tracing on, the night came out bright and washed;
+/// with it the picture is right. Speed: Series S RT 17.4 fps over six runs against 17.1 over three
+/// without (minutes 4-7, 2026-12-05), within the runs' noise.
+fn group_skip_war() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_GROUP_SKIP_WAR").as_deref() {
+        Ok("1") => 1,
+        Ok("0") => 0,
+        _ => 2,
+    })
+}
+
 /// The raw scopes of the `count` groups at `groups`, or'ed ([`GROUP_CENSUS`]).
 fn note_census(count: u32, groups: *const u8) {
     let mut s = [0u32; 4];
@@ -2392,7 +2415,7 @@ fn note_census(count: u32, groups: *const u8) {
 /// [`GROUP_STATS`], per frame, and the access bits seen; they are reset.
 pub(crate) fn take_group_stats(frames: f64) -> String {
     use std::sync::atomic::Ordering::Relaxed;
-    if group_census() {
+    if group_census() || group_census_skipped() {
         let census = GROUP_CENSUS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
         let mut census: Vec<_> = census.into_iter().collect();
         census.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
@@ -2475,6 +2498,10 @@ pub(crate) fn groups_need_wait(count: u32, groups: *const u8) -> bool {
                 )
             };
             seen |= before;
+            let war = group_skip_war();
+            if war != 0 && (war == 1 || kind != 1) && after != NO_ACCESS && (after == 0 || after & !READS != 0) {
+                writes = true;
+            }
             if before != NO_ACCESS && (before == 0 || before & !READS != 0) {
                 writes = true;
             }
@@ -2499,7 +2526,7 @@ pub(crate) fn groups_need_wait(count: u32, groups: *const u8) -> bool {
             return false;
         }
     }
-    if writes && group_census() {
+    if writes && group_census() || !writes && group_census_skipped() {
         note_census(count, groups);
     }
     writes || !group_skip()

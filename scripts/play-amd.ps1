@@ -106,6 +106,11 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # 2nd (the picture the same in screenshots), 19.7 every 4th (specks on characters). The launchers' and F1's
 # RT STRUCTURE UPDATES line (VICTORY_BVH_BUILD_EVERY) changes it; F1 at once.
 if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILD_EVERY = '2' }
+# With ray tracing the waits of the title's barrier groups that follow only reads and come before no buffer write
+# are left out (VICTORY_GROUP_SKIP; the write-after-read waits kept, VICTORY_GROUP_SKIP_WAR), the picture right (gwb).
+# Series S, minutes 4-7: 17.4 fps on average over six runs against 17.1 over three without (2026-12-05): within
+# the noise of ray-tracing runs. Kept on at the user's choice. The RT BARRIER SKIP line changes it.
+if (-not $NoRayTracing) { $settings.VICTORY_GROUP_SKIP = '1' }
 # With the relay and ray tracing, 48 lists in the air, not 160 (2026-11-29, OBS recordings of the Series X
 # ray-traced boat cutscene, one-frame artifacts counted frame by frame): with 96-160, characters' meshes burst
 # into slabs, the camera smeared and the light jumped for a frame, 34-128 times in 4 minutes; with 48 (twice)

@@ -1932,3 +1932,36 @@ All runs: Series S, relay, RT on, `VICTORY_PIPELINE_WAIT_MS=30`, the same start 
   every 4th and back to every 2nd; each change reached the layer at once ("the ray-tracing structure builder's rate
   changed from the F1 menu" in the log). `play-amd.ps1` now sets every 2nd frame with ray tracing; the line is in
   `scripts\graphics-settings.txt`, so `Launcher.cmd`'s graphics screen and the VIctory Launcher show it too.
+
+## 2026-12-05 16:45 ET: the bright night with GROUP_SKIP found and fixed; GROUP_SKIP pays with ray tracing
+
+- Picture runs, one switch group each (Series S RT, builder every 2nd frame): the barrier group
+  (QUIET_WAITS + GROUP_NARROW + GROUP_SKIP, cp2) gave a bright dusk and a washed, banded character
+  where the scene is night; the upload group (cp1) and the copy group (cp3) were clean. One switch
+  each: QUIET_WAITS (gq) and GROUP_NARROW (gn) clean, GROUP_SKIP (gs) bright.
+- Census of the groups GROUP_SKIP leaves the wait out of (`VICTORY_GROUP_CENSUS=skipped`, new): most
+  go from a read to a write (compute SRV -> UAV 21 a frame, indirect -> UAV 15). The next pass then
+  stores over what the last still reads. Treating "no access before" as a write (`VICTORY_GROUP_SKIP_NONE=1`,
+  gsn) did not help.
+- Fix: `VICTORY_GROUP_SKIP_WAR`: a barrier whose access after writes keeps the wait; on global and
+  buffer barriers by default (textures wait in their own transitions), `=1` every kind, `=0` the old
+  skip. Waits left out: 41 a frame (was 79; `=1`: 13). Picture right (gwb, gwa).
+- Measured, minutes 4-7, 7-minute runs, A B B A order:
+
+  | run | settings | fps |
+  |---|---|---|
+  | wb0 / wb02 | baseline | 15.47 / 14.38 |
+  | ws / ws2 | GROUP_SKIP (fixed) | 21.06 / 19.68 |
+  | wc / wc2 | cp3 copy group | 15.05 / 20.80 |
+  | wsc / wsc2 | both | 19.70 / 17.04 |
+
+  GROUP_SKIP alone: about +37 pct, both runs over both baselines. The copy group is noise-sized and
+  does not add to GROUP_SKIP. All runs stable.
+- Rechecked (17:30-18:05 ET): defaults with GROUP_SKIP 12.03 (dft) and 17.26 (dft2), set by hand 16.55 (ws3)
+  and 17.78 (ws4), GROUP_SKIP=0 21.55 (wb03). Over all runs: on 17.4 (six), off 17.1 (three). The +37 pct was
+  noise: minutes 4-7 land on scenes of about 6,000 or about 11,000 draws a frame from run to run. The picture
+  fix holds; the speed is not proven. Left on by default at the user's choice; needs a steadier measure
+  (same frames, card time per draw count) before any speed claim.
+
+- Made the default with ray tracing (`play-amd.ps1`), with an RT BARRIER SKIP line (On / Off) in
+  `scripts\graphics-settings.txt` for F1 and both launchers.

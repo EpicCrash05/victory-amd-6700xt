@@ -10,6 +10,124 @@ made ahead, and the title's ray tracing.
 copy of the game. It is not affiliated with or endorsed by the game's
 developer or publisher.
 
+## Building and playing
+
+### What you need
+
+- Windows 10 or 11 (x64), a CPU with AVX2, and a Direct3D 12 GPU with shader model 6.6 and mesh
+  shaders. The settings here are tuned for an AMD Radeon RX 6700 XT 12 GB.
+- Your own dump of the title (the folder with its `game_*.exe`). Nothing of the game is in this
+  repository.
+- Git, Rust and the MSVC build tools. If you don't have them, in PowerShell:
+
+  ```powershell
+  winget install --id Git.Git -e
+  winget install --id Rustlang.Rustup -e
+  winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+  ```
+
+  Open a new PowerShell window afterwards. The Rust version is pinned in `rust-toolchain.toml`;
+  rustup fetches it on the first build.
+
+### Set it up (once)
+
+```powershell
+git clone https://github.com/EpicCrash05/victory-amd-6700xt.git
+cd victory-amd-6700xt
+copy victory.example.toml victory.toml
+notepad victory.toml
+```
+
+In `victory.toml`, set `game_dir` to your dump and, if you like, `cache_dir` and `data_dir`. Every
+path must be outside the repository folder. For the FSR 4 upscaler, also set `fidelityfx_dir`; for
+the trainer, `mod_menu_dir` (see Mod menu below).
+
+### Build it
+
+You don't have to build by hand: `Play.cmd`, `Launcher.cmd` and the VIctory Launcher build the layer
+the first time they start it (a few minutes). To build it yourself, from the repository folder:
+
+```powershell
+$env:CARGO_PROFILE_DIAG_LTO = 'thin'; $env:CARGO_PROFILE_DIAG_CODEGEN_UNITS = '1'; $env:RUSTFLAGS = '-C target-cpu=native'
+cargo build --locked --profile diag -p victory --features diagnostics
+```
+
+That makes `target\diag\victory.exe`. The VIctory Launcher is its own small program
+(`cd launcher-app`, then `cargo build --release`); `VIctory Launcher.cmd` builds it the first time.
+
+**After an update** (`git pull`), build again: `Play.cmd -Build`, the rebuild option in
+`Launcher.cmd`, or the commands above. Then make the shaders ahead again (**P**, below).
+
+### Start the game
+
+Three ways, all with the same settings (they share
+`%LOCALAPPDATA%\victory-belobug\victory-settings.txt`):
+
+- **`VIctory Launcher.cmd`**: a game library window with the game's art; pick options and press Play.
+- **`Launcher.cmd`**: a numbered menu in a console window.
+  - **1-4**: the presets in the Status table below; **5-10**: console, ray tracing, output, render scale,
+    relay and rebuild, one by one; the graphics screen has every setting (the same list as F1).
+  - **P**: make every shader and pipeline ahead for the options picked (a few minutes). Do it once
+    after each new build or graphics driver, and once for each preset you play: without it the game
+    freezes for up to half a second where new things come into view.
+  - **S**: show the settings the game would start with; **Enter**: start.
+- **`Play.cmd`**: starts at once with the tested settings (`Play.cmd -Build` rebuilds first).
+
+Press Enter at the game's first screen. Playing runs with all logging off; the log of the last start
+is in `%LOCALAPPDATA%\victory-belobug\logs`.
+
+**Ray tracing.** Turn it on with the ray tracing option (Series S with ray tracing is the tested
+preset on this card). Two settings under Lighting make it faster and are on by default with it:
+**RT STRUCTURE UPDATES** (every 2nd frame; every frame looks the same but is slower, every 4th is
+faster with specks on moving people) and **RT BARRIER SKIP** (on; turn it off if you see flicker).
+
+### Mod menu (optional)
+
+The launchers can load the **gta6master** trainer once the game reaches gameplay (Insert opens it
+in the game). It is a separate project, not part of VIctory, made for the Xbox Series build 1.0.2.1:
+[oakboat/gta6master](https://github.com/oakboat/gta6master). To build it you need CMake 3.24 or
+later (`winget install --id Kitware.CMake -e`) and the MSVC build tools from above. In PowerShell,
+from a folder outside this repository:
+
+```powershell
+git clone https://github.com/oakboat/gta6master.git
+cd gta6master
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=OFF
+cmake --build build --config Release --parallel
+cmake --install build --config Release --prefix D:\victory-data\gta6master
+```
+
+Use any folder you like for `--prefix`; it ends up with `gta6master-cli.exe`, `gta6master.dll` and
+`gta6master.exe`. (The project's GitHub Actions page also has ready builds, under Actions, Windows
+build, Artifacts.)
+
+Then tell VIctory where it is. In `victory.toml`, under `[paths]`:
+
+```toml
+mod_menu_dir = 'D:\victory-data\gta6master'
+```
+
+(or put the three files in `mods\gta6master` inside this folder, the default, or set the
+`VICTORY_MOD_MENU_DIR` environment variable). Turn it on with **Mod menu (gta6master)** in the VIctory Launcher or
+option **18** in `Launcher.cmd`, start the game, and press **Insert** once you are in Story Mode.
+Without the launcher, start the game, run `gta6master.exe`, pick the VIctory window and click
+**Inject DLL**. If nothing happens, `mod-menu.log` in `%LOCALAPPDATA%\victory-belobug\logs` says
+why (for example "No mod menu: gta6master-cli.exe and gta6master.dll are not in ...").
+
+### In the game
+
+- **F1**: the settings menu. Up/Down pick, Left/Right change, Enter does it,
+  Esc closes. The same choices as the launcher (console, ray tracing, output,
+  render scale, relay), the stats panel, the light estimate, how long a frame
+  waits for a shader being made, and the main speed switches. A change is saved
+  at once to `%LOCALAPPDATA%\victory-belobug\victory-settings.txt` and applies
+  at the next start (lines marked LIVE at once); **SAVE AND RESTART NOW** does
+  that for you, and **PREPARE SHADERS + PIPELINES** makes them ahead and starts
+  the game again. The game sees no keyboard while the menu is open (a pad
+  still works).
+- **F3**: the stats panel (frame rate, frame time, GPU, VRAM, RAM, CPU).
+
+
 ## Credits
 
 This is a tree of other people's work with more on top.
@@ -77,8 +195,25 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-05 (last updated 13:22 US Eastern)
+### 2026-12-05 (last updated 18:19 US Eastern)
 
+- **Ray tracing: the card's waits between passes that only read are left out (RT BARRIER SKIP).**
+  The game puts about 990 barrier groups a frame in its lists, and each became a wait for all of
+  the card's earlier work. With ray tracing, the waits after groups that only follow reads are now
+  left out (`VICTORY_GROUP_SKIP=1`, set by `play-amd.ps1` with ray tracing; about 40 a frame).
+  An earlier version of this switch made night scenes bright and washed out: it also left out the
+  wait before a pass writes a buffer the last pass still reads. Those waits are kept now
+  (`VICTORY_GROUP_SKIP_WAR`, on by default; `=0` the old way), and the night looks right again.
+  Speed: Series S with ray tracing, minutes 4–7 of 7-minute runs, 17.4 fps on average over six runs
+  against 17.1 over three without it. Ray-tracing runs swing between about 12 and 22 fps from run
+  to run, so no gain is proven yet; it stays on by default while longer tests run.
+  A new **RT BARRIER SKIP** line under Lighting (On / Off) is in the F1 menu, `Launcher.cmd`'s
+  graphics screen and the VIctory Launcher; it applies at the next start. Turn it off if you see
+  flicker.
+- **README: how to build it, start it, and set up the mod menu.** A "Building and playing" section
+  at the top: what to install, `victory.toml`, the build commands, the three ways to start the
+  game, the ray-tracing settings, and building the gta6master trainer and pointing `mod_menu_dir`
+  at it.
 - **Ray tracing about 17% faster: the ray-tracing structures are rebuilt every 2nd frame.**
   With ray tracing on, the game rebuilds the structures its rays search on the card every frame,
   about 341 small jobs and roughly 14 ms of card time a frame. They are now rebuilt one frame in
@@ -417,38 +552,6 @@ Note: playing still runs with all logging off.
   - With ray tracing, our submission thread is the limit: ~107 ms of work a
     frame, ~30 ms of it settles for title data the card writes. Removing the
     waits alone does not help, because the preparing then fills the frame.
-
-## How to run it
-
-You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
-model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
-tools, and your own dump of the title.
-
-1. Clone this repository, then `copy victory.example.toml victory.toml` and set
-   `game_dir` (your dump) and a `cache_dir` (both outside this folder).
-2. Double-click **`Launcher.cmd`**. It builds the layer the first time, then
-   shows a numbered menu:
-   - **1-4**: the presets above; **5-10**: console, ray tracing, output, render
-     scale, relay, rebuild, one by one.
-   - **P**: make every shader and pipeline ahead for the options picked (a few
-     minutes). Do it once after each new build or graphics driver, and once for
-     each preset you play: without it the game freezes for up to half a second
-     where new things come into view.
-   - **S**: show the settings the game would start with; **Enter**: start.
-3. Press Enter at the game's first screen.
-
-### In the game
-
-- **F1**: the settings menu. Up/Down pick, Left/Right change, Enter does it,
-  Esc closes. The same choices as the launcher (console, ray tracing, output,
-  render scale, relay), the stats panel, the light estimate, how long a frame
-  waits for a shader being made, and the main speed switches. A change is saved
-  at once to `%LOCALAPPDATA%\victory-belobug\victory-settings.txt` and applies
-  at the next start (lines marked LIVE at once); **SAVE AND RESTART NOW** does
-  that for you, and **PREPARE SHADERS + PIPELINES** makes them ahead and starts
-  the game again. The game sees no keyboard while the menu is open (a pad
-  still works).
-- **F3**: the stats panel (frame rate, frame time, GPU, VRAM, RAM, CPU).
 
 ## Branches
 
