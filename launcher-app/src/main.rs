@@ -53,15 +53,61 @@ fn data_dir() -> PathBuf {
 
 /// `game_dir` in victory.toml.
 fn configured_game_dir(root: &Path) -> Option<String> {
+    toml_path(root, "game_dir")
+}
+
+/// A `[paths]` entry of victory.toml (`game_dir`, `fidelityfx_dir`), not commented out.
+fn toml_path(root: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(root.join("victory.toml")).ok()?;
     for line in text.lines() {
         let line = line.trim();
-        if let Some(rest) = line.strip_prefix("game_dir") {
-            let rest = rest.trim_start().strip_prefix('=')?.trim();
-            return Some(rest.trim_matches(|c| c == '"' || c == '\'').to_string());
+        if let Some(rest) = line.strip_prefix(key) {
+            let Some(rest) = rest.trim_start().strip_prefix('=') else { continue };
+            return Some(rest.trim().trim_matches(|c| c == '"' || c == '\'').to_string()).filter(|v| !v.is_empty());
         }
     }
     None
+}
+
+/// Sets a `[paths]` entry of victory.toml (git-ignored; made from victory.example.toml when there is none),
+/// as Launcher.cmd's F and X do: the entry, or its commented example, replaced, else added under `[paths]`.
+/// The folder is checked first: outside VIctory's tree (VIctory refuses others), holding `need`.
+fn set_toml_path(root: &Path, key: &str, dir: &str, need: &dyn Fn(&Path) -> bool, what: &str) -> Result<String, String> {
+    let dir = dir.trim().trim_matches('"').trim_end_matches('\\');
+    let full = std::fs::canonicalize(dir).map_err(|_| format!("No folder {dir}."))?;
+    let shown = full.display().to_string().trim_start_matches(r"\\?\").to_string();
+    if !full.is_dir() {
+        return Err(format!("No folder {dir}."));
+    }
+    if std::fs::canonicalize(root).is_ok_and(|r| full.starts_with(r)) {
+        return Err("That folder is inside the VIctory folder, which VIctory refuses: pick one outside it.".into());
+    }
+    if shown.contains('\'') {
+        return Err("A path with ' in it cannot go into victory.toml.".into());
+    }
+    if !need(&full) {
+        return Err(format!("No {what} in {shown}."));
+    }
+    let file = root.join("victory.toml");
+    let text = std::fs::read_to_string(&file)
+        .or_else(|_| std::fs::read_to_string(root.join("victory.example.toml")))
+        .unwrap_or_else(|_| "[paths]\n".into());
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let new = format!("{key} = '{shown}'");
+    let is = |l: &str, commented: bool| {
+        let l = l.trim_start();
+        let l = if commented { l.strip_prefix('#').map(str::trim_start) } else { Some(l) };
+        l.and_then(|l| l.strip_prefix(key)).is_some_and(|r| r.trim_start().starts_with('='))
+    };
+    if let Some(at) = lines.iter().position(|l| is(l, false)).or_else(|| lines.iter().position(|l| is(l, true))) {
+        lines[at] = new;
+    } else if let Some(p) = lines.iter().position(|l| l.trim() == "[paths]") {
+        lines.insert(p + 1, new);
+    } else {
+        lines.splice(0..0, ["[paths]".to_string(), new, String::new()]);
+    }
+    std::fs::write(&file, lines.join("\r\n") + "\r\n").map_err(|e| e.to_string())?;
+    Ok(shown)
 }
 
 fn games_file() -> PathBuf {
@@ -282,6 +328,49 @@ fn save_options(o: &Value) -> std::io::Result<()> {
     std::fs::write(settings_file(), text)
 }
 
+/// The game graphics page of `scripts\graphics-settings.txt` (the table the in-game F1 menu compiles in and
+/// Launcher.cmd's G screen reads), with each line's value now: what the settings file says, else unset when an
+/// empty value is one of its values, else its first value (what `play-amd.ps1` sets). The launcher's own choices
+/// (`VICTORY_MENU_...` but the preset) are left out: the options below are those.
+fn graphics(root: &Path) -> Value {
+    let table = std::fs::read_to_string(root.join("scripts").join("graphics-settings.txt")).unwrap_or_default();
+    let saved = read_settings();
+    let mut items = vec![];
+    for line in table.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let f: Vec<&str> = line.splitn(7, '|').map(str::trim).collect();
+        let [place, var, label, when, values, presets, about] = f[..] else { continue };
+        let (page, group) = place.split_once('/').map_or(("GAME GRAPHICS", place), |(p, g)| (p.trim(), g.trim()));
+        if !page.eq_ignore_ascii_case("GAME GRAPHICS") || (var.starts_with("VICTORY_MENU_") && var != "VICTORY_MENU_QUALITY") {
+            continue;
+        }
+        let values: Vec<(String, String)> =
+            values.split(';').map(|v| v.split_once('=').map_or((v.trim().into(), v.trim().into()), |(v, n)| (v.trim().into(), n.trim().into()))).collect();
+        let now = saved.get(var).cloned().unwrap_or_else(|| if values.iter().any(|(v, _)| v.is_empty()) { String::new() } else { values[0].0.clone() });
+        let presets: Option<Vec<&str>> = (presets != "-").then(|| presets.split(';').map(str::trim).collect()).filter(|p: &Vec<&str>| p.len() == 4);
+        items.push(json!({
+            "group": group, "var": var, "label": label, "now": when.eq_ignore_ascii_case("now"),
+            "values": values.iter().map(|(v, n)| json!({ "value": v, "name": n })).collect::<Vec<_>>(),
+            "presets": presets, "about": about, "value": now,
+        }));
+    }
+    json!(items)
+}
+
+/// Writes `values` (switch -> value) into the settings file; its other lines are kept.
+fn save_graphics(values: &Value) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir())?;
+    let mut s = read_settings();
+    for (k, v) in values.as_object().into_iter().flatten() {
+        if k.starts_with("VICTORY_") && !k.contains(['=', '\r', '\n']) {
+            s.insert(k.clone(), v.as_str().unwrap_or_default().replace(['\r', '\n'], ""));
+        }
+    }
+    let mut text = String::from("# Saved by the F1 menu and Launcher.cmd; applied over the presets at every start (an empty value: unset).\r\n");
+    for (k, v) in s {
+        text.push_str(&format!("{k}={v}\r\n"));
+    }
+    std::fs::write(settings_file(), text)
+}
 /// `-More`, as `menu-amd.ps1`'s Get-More makes it.
 fn more(o: &Value) -> String {
     let mut parts = vec![];
@@ -470,6 +559,8 @@ fn handle(root: &Path, message: &str) -> (u64, Value) {
             "games": games,
             "libraries": read_list(&libraries_file()),
             "options": options(),
+            "graphics": graphics(root),
+            "paths": { "game_dir": toml_path(root, "game_dir"), "fidelityfx_dir": toml_path(root, "fidelityfx_dir") },
             "root": root.display().to_string(),
             "built": root.join("target").join("diag").join("victory.exe").is_file(),
             "view": std::env::var("VICTORY_LAUNCHER_VIEW").unwrap_or_default(),
@@ -477,6 +568,25 @@ fn handle(root: &Path, message: &str) -> (u64, Value) {
         }
         "status" => json!({ "game": running(), "log": last_log() }),
         "save" => json!({ "ok": save_options(args).is_ok() }),
+        "set-path" => {
+            let dir = args["dir"].as_str().unwrap_or_default();
+            let answer = match args["key"].as_str().unwrap_or_default() {
+                "game_dir" => set_toml_path(root, "game_dir", dir, &|d| holds_game(d), "game_*.exe"),
+                "fidelityfx_dir" => set_toml_path(
+                    root,
+                    "fidelityfx_dir",
+                    dir,
+                    &|d| d.join("amd_fidelityfx_upscaler_dx12.dll").is_file(),
+                    "amd_fidelityfx_upscaler_dx12.dll",
+                ),
+                other => Err(format!("unknown folder {other}")),
+            };
+            match answer {
+                Ok(saved) => json!({ "ok": true, "dir": saved }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "save-graphics" => json!({ "ok": save_graphics(args).is_ok(), "graphics": graphics(root) }),
         "launch" | "prepare" => {
             let dir = args["dir"].as_str().unwrap_or_default();
             if request["cmd"] == "launch" {
@@ -615,4 +725,36 @@ fn main() -> wry::Result<()> {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_go_into_victory_toml() {
+        let base = std::env::temp_dir().join(format!("victory-launcher-toml-{}", std::process::id()));
+        let (root, game, ffx) = (base.join("victory"), base.join("game"), base.join("ffx"));
+        for d in [&root, &game, &ffx] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(game.join("game_test.exe"), b"").unwrap();
+        std::fs::write(root.join("victory.example.toml"), "[paths]\r\ngame_dir = 'D:/x'\r\n# fidelityfx_dir = 'D:/y'\r\ntest_titles = []\r\n").unwrap();
+        let game_ok = |d: &Path| holds_game(d);
+        // Not a game folder, inside VIctory's tree, and missing: refused, nothing written.
+        assert!(set_toml_path(&root, "game_dir", ffx.to_str().unwrap(), &game_ok, "game_*.exe").is_err());
+        assert!(set_toml_path(&root, "game_dir", root.to_str().unwrap(), &|_| true, "x").is_err());
+        assert!(set_toml_path(&root, "game_dir", base.join("none").to_str().unwrap(), &|_| true, "x").is_err());
+        assert!(!root.join("victory.toml").exists());
+        // Made from the example, the placeholder and the commented line replaced.
+        set_toml_path(&root, "game_dir", game.to_str().unwrap(), &game_ok, "game_*.exe").unwrap();
+        set_toml_path(&root, "fidelityfx_dir", ffx.to_str().unwrap(), &|_| true, "x").unwrap();
+        let text = std::fs::read_to_string(root.join("victory.toml")).unwrap();
+        assert_eq!(text.matches("game_dir").count(), 1, "{text}");
+        assert!(!text.contains("# fidelityfx_dir"), "{text}");
+        let shown = |d: &Path| std::fs::canonicalize(d).unwrap().display().to_string().trim_start_matches(r"\\?\").to_string();
+        assert_eq!(toml_path(&root, "game_dir"), Some(shown(&game)));
+        assert_eq!(toml_path(&root, "fidelityfx_dir"), Some(shown(&ffx)));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

@@ -77,6 +77,24 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-05 (last updated 00:33 US Eastern)
+
+- **A PC-style graphics settings menu, in game (F1) and in the launcher.** The game's own
+  graphics come first, grouped like a PC game: textures (quality, anisotropic filtering,
+  sharpness), shadows, world detail (level of detail, draw distance, trees, foliage) and lighting,
+  with Low / Medium / High / Ultra presets (High is the console's own). Display, FSR and the
+  performance switches are on a second page. Each setting says whether it applies now or needs a
+  restart; saved settings are used at the next start, and the run log shows each game patch as
+  done. The list lives in one file, `scripts/graphics-settings.txt`, that the F1 menu, `Launcher.cmd`
+  and the launcher app all read.
+- **New: anisotropic filtering setting** (`VICTORY_ANISO`, 2x-16x), only where the game already
+  filters that way.
+- **Game folder and FidelityFX folder settings.** The launcher (and `Launcher.cmd`, options F and X)
+  writes them into `[paths]` of `victory.toml`; FSR 4 needs the FidelityFX folder set.
+- Trials save F1 changes to a settings file of their own, not the one you play with.
+
+Note: playing still runs with all logging off.
+
 ### 2026-12-04 (last updated 05:16 US Eastern)
 
 - **ReBAR memory is off by default again.** Yesterday's no-ray-tracing defaults (ReBAR placement

@@ -7,10 +7,17 @@
 //! The settings are read once at start, so a change is saved at once to the file `VICTORY_MENU_FILE`
 //! names (`scripts\start-amd.ps1` sets it to `%LOCALAPPDATA%\victory-belobug\victory-settings.txt` and
 //! applies it at every start; `Launcher.cmd`'s menu shows and keeps the same choices) and takes effect at
-//! the next start, unless it is marked LIVE. "SAVE AND RESTART NOW" starts the launcher again
+//! the next start, unless it is marked NOW. "SAVE AND RESTART NOW" starts the launcher again
 //! (`VICTORY_MENU_PLAY`) and ends this run. The `VICTORY_MENU_...` settings are the launcher's own choices
 //! (console, ray tracing, output, render scale, relay), which it turns into the layer's switches; the
 //! others are the switches themselves.
+//!
+//! The lines come from `scripts\graphics-settings.txt`, compiled in, which Launcher.cmd's Graphics screen
+//! reads too. F1 opens on the game's own graphics, as a PC game's settings screen has them (textures,
+//! shadows, world detail, lighting and ray tracing), with a Low / Medium / High / Ultra preset that sets them
+//! at once; a second page holds the layer's display, FSR and speed settings.
+//! High is the console's own settings; the title's own quality settings are changed by byte-checked
+//! patches at start (`victory_loader::engine`), whose outcome the line picked shows.
 //!
 //! Drawn as the stats panel is: white text on a black box, copied onto the swap chain's buffer, in the
 //! middle of the picture.
@@ -32,72 +39,96 @@ use super::{Host, HostList, transition};
 const GLYPH: (u32, u32) = (5, 7);
 const CELL: (u32, u32) = (6, 9);
 const COLUMNS: u32 = 60;
-/// Lines of the box: a title, a help line, a blank, the settings shown, a blank, what the line picked
-/// does (`about`, else blank), a note.
-const ROWS: usize = 18;
-const LINES: u32 = ROWS as u32 + 8;
+/// Lines of the box: a title, a help line, a blank, the settings shown (with their group headings), a
+/// blank, what the line picked does (`about`, else blank), when it applies, a note.
+const ROWS: usize = 20;
+const LINES: u32 = ROWS as u32 + 9;
 const RIM: u32 = 4;
 const UPLOADS: usize = 4;
 
-/// A setting: the variable, its name in the menu, the values it takes (`""`: not set, the build's own
-/// default), whether a change applies at once, and what is said of it while it is picked.
+/// The settings, in one table with Launcher.cmd's Graphics screen (`scripts\menu-amd.ps1` reads it too).
+const TABLE: &str = include_str!("../../../../scripts/graphics-settings.txt");
+
+/// A setting: its group, the variable, its name in the menu, the values it takes (`""`: not set, the
+/// build's own default), whether a change applies at once, what the Low, Medium, High and Ultra presets
+/// set it to, and what is said of it while it is picked.
 struct Item {
+    /// The page it is on: the game's own graphics ([`PAGES`]`[0]`, where the menu opens) or the layer's.
+    page: usize,
+    group: &'static str,
     var: &'static str,
     label: &'static str,
-    values: &'static [(&'static str, &'static str)],
+    values: Vec<(&'static str, &'static str)>,
     live: bool,
+    presets: Option<[&'static str; 4]>,
     about: [&'static str; 3],
 }
 
+/// The menu's pages, in the table's `page/group` field: the game's own graphics first (where F1 opens), then
+/// the layer's display, FSR and speed settings.
+const PAGES: [&str; 2] = ["GAME GRAPHICS", "DISPLAY, FSR + PERFORMANCE"];
+const QUALITY: &str = "VICTORY_MENU_QUALITY";
+/// The presets' values of [`QUALITY`], in the order of [`Item::presets`].
+const LEVELS: [&str; 4] = ["low", "medium", "high", "ultra"];
+const CUSTOM: &str = "custom";
 const CONSOLE: &str = "VICTORY_MENU_CONSOLE";
+const RT: &str = "VICTORY_MENU_RT";
 const SCALE: &str = "VICTORY_MENU_SCALE";
 const FSR: &str = "VICTORY_FSR_4K";
 const FRAMEGEN: &str = "VICTORY_FSR_FRAMEGEN";
 const FSR_VERSION: &str = "VICTORY_FSR_PROVIDER";
 const NONE: [&str; 3] = ["", "", ""];
 
-/// The first value of each is what the launcher's presets start with.
-#[rustfmt::skip]
-const ITEMS: &[Item] = &[
-    // The launcher's own choices (scripts\start-amd.ps1 turns them into switches).
-    Item { var: CONSOLE, label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false,
-        about: ["SERIES X: THE GAMES OWN UPSCALER FROM 2/3 OF THE SIZE.", "SERIES S: 1280X720 INSIDE, FIDELITYFX TO 1080P.", "SERIES S IS ABOUT TWICE AS FAST ON THE 6700 XT."] },
-    Item { var: "VICTORY_MENU_RT", label: "RAY TRACING", values: &[("1", "ON"), ("0", "OFF (FASTER)")], live: false,
-        about: ["THE GAMES RAY-TRACED LIGHT AND REFLECTIONS.", "OFF: ABOUT TWICE THE FRAME RATE, REFLECTIONS WRONG,", "INDIRECT LIGHT FROM AN ESTIMATE (LIGHT ESTIMATE)."] },
-    Item { var: "VICTORY_MENU_OUTPUT", label: "OUTPUT", values: &[("1440p", "2560X1440"), ("1080p", "1920X1080")], live: false, about: NONE },
-    // Series X only (hidden on Series S, which keeps its own size).
-    Item { var: SCALE, label: "SERIES X RENDER SCALE", values: &[("default", "2/3 (DEFAULT)"), ("0.58", "0.58 (FASTEST)"), ("0.75", "0.75"), ("0.85", "0.85"), ("1.0", "1.0 (NATIVE)")], live: false,
-        about: ["THE SIZE THE GAME DRAWS AT, OF THE OUTPUT.", "SMALLER IS FASTER AND SOFTER.", ""] },
-    // AMD's PC FidelityFX in place of the title's upscaler (the DLLs' folder: VICTORY_FIDELITYFX_DIR or
-    // victory.toml's fidelityfx_dir, which scripts\start-amd.ps1 checks). The mode sets the size the game draws at:
-    // Series X to 4K, Series S to 1080p.
-    Item { var: FSR, label: "FSR 4 UPSCALING (AMD PC)", values: &[("", "OFF (GAMES OWN)"), ("quality", "QUALITY"), ("balanced", "BALANCED"), ("performance", "PERFORMANCE"), ("ultra", "ULTRA PERFORMANCE")], live: false,
-        about: ["AMD FSR 4 IN PLACE OF THE GAMES OWN UPSCALER. SERIES X", "TO 4K (QUALITY 2560X1440 INSIDE), SERIES S TO 1080P", "(QUALITY 1280X720). PERFORMANCE HALVES EACH SIDE."] },
-    // Shown with FSR on only.
-    Item { var: FRAMEGEN, label: "FRAME GENERATION (AMD)", values: &[("", "OFF"), ("1", "ON (2X SHOWN)")], live: false,
-        about: ["AMD FRAME GENERATION: A MADE FRAME BETWEEN EACH TWO", "THE GAME DRAWS. ABOUT TWICE THE FRAMES SHOWN, THE", "SAME GAME FRAME RATE AND INPUT DELAY."] },
-    Item { var: FSR_VERSION, label: "FSR VERSION", values: &[("", "FSR 4 (DEFAULT)"), ("3", "FSR 3.1 (FASTER)")], live: false,
-        about: ["FSR 3.1: ABOUT 7 PCT FASTER ON THIS CARD, SOFTER,", "AND MORE ONE-FRAME GLITCHES IN TESTS.", ""] },
-    Item { var: "VICTORY_MENU_RELAY", label: "RELAY (SEND WORK AHEAD)", values: &[("1", "ON (FASTER)"), ("0", "OFF")], live: false,
-        about: ["SUBMISSIONS SENT AHEAD OF THE CARD: ABOUT 70 PCT MORE", "FRAMES. WITH SERIES X RAY TRACING IT KEEPS 64 LISTS", "IN THE AIR, NOT 160: MORE GAVE ONE-FRAME GLITCHES."] },
-    // Shown at once.
-    Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true, about: NONE },
-    // The layer's switches, at the next start.
-    Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("0", "OFF")], live: false,
-        about: ["A STAND-IN FOR THE INDIRECT LIGHT. TOO DARK", "INDOORS WITHOUT IT WHEN RAY TRACING IS OFF.", ""] },
-    Item { var: "VICTORY_PIPELINE_WAIT_MS", label: "WAIT FOR NEW SHADERS (MS)", values: &[("", "500 (DEFAULT)"), ("100", "100"), ("30", "30"), ("0", "0 (NEVER)")], live: false,
-        about: ["A FRAME WAITS THIS LONG FOR A SHADER BEING MADE,", "THEN DRAWS WITHOUT IT: LESS IS SHORTER FREEZES BUT", "MORE POP-IN. PREPARE BELOW MAKES THEM AHEAD."] },
-    Item { var: "VICTORY_TEXTURE_LOOK_MS", label: "TEXTURE STREAMING CHECKS (MS)", values: &[("250", "250"), ("100", "100"), ("", "OFF (SLOWER STREAMING)")], live: false,
-        about: ["HOW OFTEN TEXTURES WAITING FOR MORE OF THEIR", "MEMORY ARE LOOKED AT: LOWER SHOWS THEM SOONER.", ""] },
-    Item { var: "VICTORY_CARD_AWAKE", label: "KEEP CARD CLOCKS UP", values: &[("1", "ON"), ("0", "OFF")], live: false,
-        about: ["A SMALL QUEUE KEPT BUSY SO THE DRIVER DOES NOT", "CLOCK THE CARD DOWN BETWEEN SUBMISSIONS.", "OFF SAVES POWER, COSTS FRAME RATE."] },
-    Item { var: "VICTORY_PORT_CONSTANTS", label: "CONSTANTS HEAP IN PLACE", values: &[("1", "ON"), ("0", "OFF")], live: false, about: NONE },
-    Item { var: "VICTORY_TEXTURE_NO_WAIT", label: "TEXTURE NO WAIT", values: &[("1", "ON"), ("0", "OFF")], live: false, about: NONE },
-];
+/// `text` in capitals, without the characters the font has no picture for, in lines of at most `width`.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let text: String = text.to_ascii_uppercase().chars().filter(|c| *c != '\'' && *c != '"').collect();
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.len() + 1 + word.len() <= width => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
 
-/// The lines after the settings.
-const ACTIONS: [&str; 4] = ["SAVE AND RESTART NOW", "PREPARE SHADERS + PIPELINES (RESTARTS)", "RESET ALL TO LAUNCHER DEFAULTS", "CLOSE"];
-const PREPARE: usize = 1;
+/// The table's lines: `page/group | switch | name | when | values | presets | about` (the file says more).
+fn parse(table: &'static str) -> Vec<Item> {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let mut items = Vec::new();
+    for line in table.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let f: Vec<&'static str> = line.splitn(7, '|').map(str::trim).collect();
+        let [place, var, label, when, values, presets, about] = f[..] else {
+            tracing::warn!(line, "settings menu: a line of the table without its 7 fields");
+            continue;
+        };
+        let (page, group) = place.split_once('/').map_or((PAGES[0], place), |(p, g)| (p.trim(), g.trim()));
+        let page = PAGES.iter().position(|p| p.eq_ignore_ascii_case(page)).unwrap_or(0);
+        let values = values.split(';').map(|v| v.split_once('=').map_or((v.trim(), v.trim()), |(v, n)| (v.trim(), n.trim()))).collect();
+        let presets = <[&str; 4]>::try_from(presets.split(';').map(str::trim).collect::<Vec<_>>()).ok();
+        let mut lines = wrapped(about, COLUMNS as usize - 2).into_iter().map(leak);
+        let about = [lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or("")];
+        items.push(Item { page, group, var, label, values, live: when.eq_ignore_ascii_case("now"), presets, about });
+    }
+    items
+}
+
+fn items() -> &'static [Item] {
+    static ITEMS: OnceLock<Vec<Item>> = OnceLock::new();
+    ITEMS.get_or_init(|| parse(TABLE))
+}
+
+fn item_at(var: &str) -> Option<usize> {
+    items().iter().position(|i| i.var == var)
+}
+
+/// The lines after the settings (the first, the other page's, is named by [`Menu::page_line`]).
+const ACTIONS: [&str; 5] = ["", "SAVE AND RESTART NOW", "PREPARE SHADERS + PIPELINES (RESTARTS)", "RESET ALL TO LAUNCHER DEFAULTS", "CLOSE"];
+const OTHER_PAGE: usize = 0;
+const PREPARE: usize = 2;
 const ABOUT_PREPARE: [&str; 3] = [
     "MAKES EVERY SHADER AND PIPELINE AHEAD (A FEW MINUTES),",
     "THEN STARTS THE GAME AGAIN: NO LOAD-IN FREEZES. ONCE",
@@ -170,6 +201,12 @@ fn shown_value(item: &Item, value: &str) -> String {
         None if value.is_empty() => "NOT SET".to_owned(),
         None => value.to_ascii_uppercase(),
     }
+}
+
+/// The preset every line with presets matches (`custom` if none).
+fn preset_of(values: &[String]) -> &'static str {
+    let with: Vec<(usize, [&str; 4])> = items().iter().enumerate().filter_map(|(i, item)| item.presets.map(|p| (i, p))).collect();
+    LEVELS.iter().enumerate().find(|(l, _)| with.iter().all(|(i, p)| values[*i] == p[*l])).map_or(CUSTOM, |(_, name)| *name)
 }
 
 /// Keys pressed, gathered on a thread of their own every 10 ms: a frame lasts 50 ms and more, and a
@@ -298,6 +335,8 @@ pub(super) struct Menu {
     started: Vec<String>,
     /// The line picked: an item, or an action after them.
     at: usize,
+    /// The page shown ([`PAGES`]).
+    page: usize,
     note: String,
     changed: bool,
     buffers: Option<Buffers>,
@@ -312,8 +351,17 @@ impl Menu {
         if enabled() && std::env::var_os("VICTORY_MENU_OPEN").is_some_and(|v| v == "1") {
             crate::SETTINGS_MENU_OPEN.store(true, Ordering::Relaxed);
         }
-        let values: Vec<String> = ITEMS.iter().map(|i| get(i.var)).collect();
-        Menu { started: values.clone(), values, at: 0, note: String::new(), changed: true, buffers: None, failed: false }
+        let mut menu = Menu::with(items().iter().map(|i| get(i.var)).collect());
+        menu.changed = true;
+        menu
+    }
+
+    /// A menu with these values (the preset's worked out from the rest).
+    fn with(mut values: Vec<String>) -> Menu {
+        if let Some(q) = item_at(QUALITY) {
+            values[q] = preset_of(&values).to_owned();
+        }
+        Menu { started: values.clone(), values, at: 0, page: 0, note: String::new(), changed: false, buffers: None, failed: false }
     }
 
     fn open() -> bool {
@@ -321,23 +369,26 @@ impl Menu {
     }
 
     fn value(&self, var: &str) -> &str {
-        ITEMS.iter().position(|i| i.var == var).map_or("", |i| self.values[i].as_str())
+        item_at(var).map_or("", |i| self.values[i].as_str())
     }
 
-    /// Row `row` is left out: the Series X render scale on Series S and while FSR sets the size, and
-    /// frame generation and the FSR version while FSR is off.
+    /// Row `row` is left out: the Series X render scale on Series S and while FSR sets the size, frame
+    /// generation and the FSR version while FSR is off, and the light estimate's lines with ray tracing on
+    /// (they act without it only).
     fn hidden(&self, row: usize) -> bool {
         let series_s = self.value(CONSOLE) == "series-s";
         let fsr = !matches!(self.value(FSR), "" | "0");
-        ITEMS.get(row).is_some_and(|i| match i.var {
+        let rt = self.value(RT) != "0";
+        items().get(row).is_some_and(|i| i.page != self.page || match i.var {
             SCALE => series_s || fsr,
             FRAMEGEN | FSR_VERSION => !fsr,
+            "VICTORY_AMBIENT" | "VICTORY_AMBIENT_REFLECT" => rt,
             _ => false,
         })
     }
 
     fn rows(&self) -> Vec<usize> {
-        (0..ITEMS.len() + ACTIONS.len()).filter(|r| !self.hidden(*r)).collect()
+        (0..items().len() + ACTIONS.len()).filter(|r| !self.hidden(*r)).collect()
     }
 
     /// The row shown `step` (+1 / -1) from the one picked, round the ends.
@@ -350,55 +401,118 @@ impl Menu {
         }
     }
 
+    /// The line that goes to the other page.
+    fn page_line(&self) -> String {
+        if self.page == 0 { format!("MORE: {} >", PAGES[1]) } else { format!("< BACK TO {}", PAGES[0]) }
+    }
+
+    /// Shows the other page, its first line picked.
+    fn turn_page(&mut self) {
+        self.page = (self.page + 1) % PAGES.len();
+        self.at = self.rows()[0];
+        self.note.clear();
+    }
+
+    /// When the line picked applies: now, or at the next start (and for the title's own settings, whether
+    /// this run's patch of them took).
+    fn when(&self) -> String {
+        let Some(item) = items().get(self.at) else { return String::new() };
+        if item.live {
+            return "APPLIES NOW".to_owned();
+        }
+        let status = item.var.strip_prefix("VICTORY_").and_then(|name| std::env::var(format!("VICTORY_ENGINE_STATUS_{name}")).ok());
+        match status.as_deref() {
+            Some("Done") => "NEEDS A RESTART. THIS RUN: GAME PATCHED".to_owned(),
+            Some(other) => format!("NEEDS A RESTART. THIS RUN: NOT PATCHED ({})", other.to_ascii_uppercase()),
+            None => "NEEDS A RESTART (SAVE AND RESTART NOW, BELOW)".to_owned(),
+        }
+    }
+
     fn lines(&self) -> Vec<String> {
-        let rows = self.rows();
-        let total = rows.len();
-        let at = rows.iter().position(|r| *r == self.at).unwrap_or(0);
+        // The rows shown, a heading over each group's first.
+        let mut entries: Vec<(Option<usize>, String)> = Vec::new();
+        let mut group = "";
+        for row in self.rows() {
+            let now = items().get(row).map_or("", |i| i.group);
+            if now != group {
+                group = now;
+                entries.push((None, format!("- {} -", if now.is_empty() { "ACTIONS" } else { now })));
+            }
+            let cursor = if row == self.at { '>' } else { ' ' };
+            let line = if let Some(item) = items().get(row) {
+                let value = &self.values[row];
+                let mark = if *value != self.started[row] { if item.live { " *NOW" } else { " *" } } else if item.live { " NOW" } else { "" };
+                format!("{cursor} {:<29} < {} >{mark}", item.label, shown_value(item, value))
+            } else {
+                let action = row - items().len();
+                format!("{cursor} {}", if action == OTHER_PAGE { self.page_line() } else { ACTIONS[action].to_owned() })
+            };
+            entries.push((Some(row), line.chars().take(COLUMNS as usize).collect()));
+        }
+        let total = entries.len();
+        let at = entries.iter().position(|(r, _)| *r == Some(self.at)).unwrap_or(0);
         let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
         let mut out = vec![
-            "SETTINGS                       F1 OR ESC CLOSES".to_owned(),
+            format!("{:<44}F1 OR ESC CLOSES", format!("SETTINGS: {}", PAGES[self.page])),
             "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT".to_owned(),
             String::new(),
         ];
-        for &row in &rows[first..(first + ROWS).min(total)] {
-            let cursor = if row == self.at { '>' } else { ' ' };
-            let line = if let Some(item) = ITEMS.get(row) {
-                let value = &self.values[row];
-                let mark = if *value != self.started[row] { if item.live { " *LIVE" } else { " *" } } else if item.live { " LIVE" } else { "" };
-                format!("{cursor} {:<29} < {} >{mark}", item.label, shown_value(item, value))
-            } else {
-                format!("{cursor} {}", ACTIONS[row - ITEMS.len()])
-            };
-            out.push(line.chars().take(COLUMNS as usize).collect());
-        }
+        out.extend(entries.into_iter().skip(first).take(ROWS).map(|(_, l)| l));
         while out.len() < 3 + ROWS {
             out.push(String::new());
         }
         out.push(String::new());
-        let about = if self.at == ITEMS.len() + PREPARE { ABOUT_PREPARE } else { ITEMS.get(self.at).map_or(NONE, |i| i.about) };
+        let about = if self.at == items().len() + PREPARE { ABOUT_PREPARE } else { items().get(self.at).map_or(NONE, |i| i.about) };
         out.extend(about.iter().map(|l| (*l).to_owned()));
-        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned() } else { self.note.clone() });
+        out.push(self.when());
+        out.push(if self.note.is_empty() { "* = CHANGED: APPLIES AT THE NEXT START UNLESS NOW".to_owned() } else { self.note.clone() });
         out
     }
 
-    /// Changes item `i` by `step` (+1 / -1) through its values.
+    /// Changes item `i` by `step` (+1 / -1) through its values. The preset sets every line it has a value
+    /// for (and never steps onto "custom"); any of those lines changed by hand shows the preset that matches.
     fn change(&mut self, i: usize, step: isize) {
-        let item = &ITEMS[i];
+        let item = &items()[i];
         let n = item.values.len() as isize;
-        let now = index_of(item, &self.values[i]).map_or(-1, |x| x as isize);
-        let next = if now < 0 { if step > 0 { 0 } else { n - 1 } } else { (now + step).rem_euclid(n) };
+        let mut next = index_of(item, &self.values[i]).map_or(if step > 0 { -1 } else { n }, |x| x as isize);
+        loop {
+            next = (next + step).rem_euclid(n);
+            if !(item.var == QUALITY && item.values[next as usize].0 == CUSTOM) {
+                break;
+            }
+        }
         self.values[i] = item.values[next as usize].0.to_owned();
         if item.live {
             self.apply_live(i);
+        }
+        if item.var == QUALITY
+            && let Some(level) = LEVELS.iter().position(|l| *l == self.values[i])
+        {
+            for (j, other) in items().iter().enumerate() {
+                if let Some(presets) = other.presets
+                    && self.values[j] != presets[level]
+                {
+                    presets[level].clone_into(&mut self.values[j]);
+                    if other.live {
+                        self.apply_live(j);
+                    }
+                }
+            }
+        } else if item.presets.is_some()
+            && let Some(q) = item_at(QUALITY)
+        {
+            self.values[q] = preset_of(&self.values).to_owned();
         }
         self.note.clear();
     }
 
     /// A setting read at each use: changed in this run at once.
     fn apply_live(&self, i: usize) {
-        let (var, value) = (ITEMS[i].var, &self.values[i]);
-        if var == "VICTORY_PANEL" {
-            super::panel::shown().store(value == "1", Ordering::Relaxed);
+        let (var, value) = (items()[i].var, &self.values[i]);
+        match var {
+            "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
+            "VICTORY_VRS" => crate::vrs::set_live(value),
+            _ => {}
         }
     }
 
@@ -417,7 +531,7 @@ impl Menu {
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())))
             .filter(|(k, _)| k.starts_with("VICTORY_"))
             .collect();
-        for (i, item) in ITEMS.iter().enumerate() {
+        for (i, item) in items().iter().enumerate() {
             if self.values[i] == self.started[i] {
                 continue;
             }
@@ -483,7 +597,7 @@ impl Menu {
     /// Changes a setting and saves it at once (a menu closed without the save line lost them).
     fn change_and_save(&mut self, i: usize, step: isize) {
         self.change(i, step);
-        if self.save() && ITEMS[i].live {
+        if self.save() && items()[i].live {
             self.note = "SAVED. ON NOW".to_owned();
         }
     }
@@ -515,11 +629,13 @@ impl Menu {
             match vk {
                 VK_UP => self.at = self.step(-1),
                 VK_DOWN => self.at = self.step(1),
-                VK_LEFT if self.at < ITEMS.len() => self.change_and_save(self.at, -1),
-                VK_RIGHT if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
-                VK_RETURN if self.at < ITEMS.len() => self.change_and_save(self.at, 1),
-                VK_RETURN => match self.at - ITEMS.len() {
-                    0 => {
+                VK_LEFT | VK_RIGHT if self.at == items().len() + OTHER_PAGE => self.turn_page(),
+                VK_LEFT if self.at < items().len() => self.change_and_save(self.at, -1),
+                VK_RIGHT if self.at < items().len() => self.change_and_save(self.at, 1),
+                VK_RETURN if self.at < items().len() => self.change_and_save(self.at, 1),
+                VK_RETURN => match self.at - items().len() {
+                    OTHER_PAGE => self.turn_page(),
+                    1 => {
                         if self.save() {
                             self.restart(false);
                         }
@@ -530,7 +646,7 @@ impl Menu {
                             self.restart(true);
                         }
                     }
-                    2 => self.reset(),
+                    3 => self.reset(),
                     _ => crate::SETTINGS_MENU_OPEN.store(false, Ordering::Relaxed),
                 },
                 _ => {}
@@ -599,19 +715,45 @@ mod tests {
     use super::*;
 
     fn menu() -> Menu {
-        let values: Vec<String> = ITEMS.iter().map(|i| i.values[0].0.to_owned()).collect();
-        Menu { started: values.clone(), values, at: 0, note: String::new(), changed: false, buffers: None, failed: false }
+        Menu::with(items().iter().map(|i| i.values[0].0.to_owned()).collect())
+    }
+
+    fn at(var: &str) -> usize {
+        item_at(var).expect("in the menu")
+    }
+
+    #[test]
+    fn the_table_is_whole() {
+        let items = items();
+        assert!(items.len() > 30, "{} lines", items.len());
+        for item in items {
+            assert!(!item.values.is_empty() && !item.group.is_empty(), "{}", item.var);
+            assert!(item.var.starts_with("VICTORY_"), "{}", item.var);
+            if let Some(presets) = item.presets {
+                for p in presets {
+                    assert!(index_of(item, p).is_some(), "{}: preset value {p:?} is not one of its values", item.var);
+                }
+                // High is the console's own: every engine switch unset.
+                assert_eq!(presets[2], "", "{}", item.var);
+            }
+        }
+        // Every line of the about text was kept (3 lines at most).
+        for line in TABLE.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty()) {
+            let about = line.rsplit('|').next().unwrap_or("");
+            assert!(wrapped(about, COLUMNS as usize - 2).len() <= 3, "{about}");
+        }
     }
 
     #[test]
     fn every_line_fits_and_every_character_has_a_picture() {
         let mut menu = menu();
-        let fsr = ITEMS.iter().position(|i| i.var == FSR).expect("in the menu");
-        "ultra".clone_into(&mut menu.values[fsr]);
-        for note in ["", CONFIRM_PREPARE, "SAVED. APPLIES AT THE NEXT START", "RESET. LAUNCHER DEFAULTS AT THE NEXT START", "SAVED. START THE LAUNCHER AGAIN YOURSELF"] {
+        "ultra".clone_into(&mut menu.values[at(FSR)]);
+        "0".clone_into(&mut menu.values[at(RT)]);
+        for (page, note) in [0, 1].into_iter().flat_map(|p| ["", CONFIRM_PREPARE, "SAVED. APPLIES AT THE NEXT START", "RESET. LAUNCHER DEFAULTS AT THE NEXT START", "SAVED. START THE LAUNCHER AGAIN YOURSELF"].map(move |n| (p, n))) {
+            menu.page = page;
             menu.note = note.to_owned();
-            for at in 0..ITEMS.len() + ACTIONS.len() {
-                menu.at = at;
+            for row in 0..items().len() + ACTIONS.len() {
+                menu.at = row;
                 let lines = menu.lines();
                 assert_eq!(lines.len(), LINES as usize);
                 for line in &lines {
@@ -620,14 +762,66 @@ mod tests {
                         assert_ne!(glyph(c.to_ascii_uppercase()), glyph(b'#'), "{line}: {}", c as char);
                     }
                 }
+                if !menu.hidden(row) {
+                    assert!(lines.iter().any(|l| l.starts_with('>')), "row {row} picked but not shown");
+                }
+            }
+        }
+        // Every value's name too, whole (a line is cut at the box's edge).
+        for item in items() {
+            for (_, name) in &item.values {
+                assert!(2 + 29 + 3 + name.len() + 2 <= COLUMNS as usize, "{}: {name}", item.var);
+                for c in name.bytes() {
+                    assert_ne!(glyph(c.to_ascii_uppercase()), glyph(b'#'), "{}: {name}", item.var);
+                }
             }
         }
     }
 
     #[test]
+    fn presets_set_their_lines_and_follow_them() {
+        let mut menu = Menu::with(items().iter().map(|i| if i.presets.is_some() { String::new() } else { i.values[0].0.to_owned() }).collect());
+        let (q, shadows, aniso) = (at(QUALITY), at("VICTORY_LOW_SHADOWS"), at("VICTORY_ANISO"));
+        // Nothing set: the console's own, High.
+        assert_eq!(menu.values[q], "high");
+        menu.change(q, 1);
+        assert_eq!(menu.values[q], "ultra");
+        assert_eq!(menu.values[aniso], "16");
+        // Round the end, never onto "custom".
+        menu.change(q, 1);
+        assert_eq!(menu.values[q], "low");
+        assert_eq!(menu.values[shadows], "1024");
+        menu.change(q, -1);
+        assert_eq!(menu.values[q], "ultra");
+        // A line changed by hand: custom; back: the preset again.
+        menu.change(aniso, 1);
+        assert_eq!(menu.values[q], CUSTOM);
+        menu.change(aniso, -1);
+        assert_eq!(menu.values[q], "ultra");
+        assert!(menu.lines().iter().any(|l| l.contains("- SHADOWS -")));
+    }
+
+    #[test]
+    fn the_game_graphics_come_first_and_fsr_is_on_the_other_page() {
+        let mut menu = menu();
+        let rows = menu.rows();
+        assert_eq!(rows[0], at(QUALITY));
+        assert!(rows.contains(&at("VICTORY_LOW_SHADOWS")) && rows.contains(&at(RT)));
+        assert!(!rows.contains(&at(FSR)) && !rows.contains(&at(CONSOLE)));
+        menu.at = items().len() + OTHER_PAGE;
+        assert!(menu.lines().iter().any(|l| l.contains("MORE: DISPLAY, FSR")));
+        menu.turn_page();
+        let rows = menu.rows();
+        assert!(rows.contains(&at(FSR)) && !rows.contains(&at("VICTORY_LOW_SHADOWS")));
+        assert_eq!(menu.at, at(CONSOLE));
+        menu.turn_page();
+        assert_eq!(menu.at, at(QUALITY));
+    }
+
+    #[test]
     fn the_render_scale_is_for_series_x_only() {
         let mut menu = menu();
-        let at = |var: &str| ITEMS.iter().position(|i| i.var == var).expect("in the menu");
+        menu.page = 1;
         let (console, scale) = (at(CONSOLE), at(SCALE));
         assert!(menu.rows().contains(&scale));
         "series-s".clone_into(&mut menu.values[console]);
@@ -639,7 +833,7 @@ mod tests {
     #[test]
     fn fsr_lines_show_where_they_apply() {
         let mut menu = menu();
-        let at = |var: &str| ITEMS.iter().position(|i| i.var == var).expect("in the menu");
+        menu.page = 1;
         let (console, scale, fsr, framegen, version) = (at(CONSOLE), at(SCALE), at(FSR), at(FRAMEGEN), at(FSR_VERSION));
         // FSR off (the first value): its mode shows, the render scale too, the rest not.
         let rows = menu.rows();
@@ -662,12 +856,13 @@ mod tests {
     #[test]
     fn values_cycle_both_ways() {
         let mut menu = menu();
-        let n = ITEMS[0].values.len();
+        let i = at(CONSOLE);
+        let n = items()[i].values.len();
         for _ in 0..n {
-            menu.change(0, 1);
+            menu.change(i, 1);
         }
-        assert_eq!(menu.values[0], ITEMS[0].values[0].0);
-        menu.change(0, -1);
-        assert_eq!(menu.values[0], ITEMS[0].values[n - 1].0);
+        assert_eq!(menu.values[i], items()[i].values[0].0);
+        menu.change(i, -1);
+        assert_eq!(menu.values[i], items()[i].values[n - 1].0);
     }
 }

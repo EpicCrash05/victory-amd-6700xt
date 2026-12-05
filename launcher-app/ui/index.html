@@ -350,7 +350,8 @@ function renderPane() {
   const x = o.Console === 'series-x', fsrOn = o.Fsr && o.Fsr !== 'off';
   document.getElementById('pane').innerHTML = `
     <h2>Manage game</h2><div class="sub">${esc(g ? g.name : '')}: how VIctory runs it. Saved for Launcher.cmd and the in-game F1 menu too.</div>
-    <div class="section">Presets</div>
+    ${graphicsSection()}
+    <div class="section">Speed presets (console profile, resolution, FSR)</div>
     <div class="presets">${presets.map((p, i) => `<button class="preset" onclick="applyPreset(${i})"><span>${p.name}</span><small>${p.fps}</small></button>`).join('')}</div>
     <div class="section">Picture</div>
     ${optRow('Console profile', x ? 'To 4K with FSR 4' : 'FSR to 1080p', 'Console', ['series-x', 'series-s'], ['Series X', 'Series S'])}
@@ -361,6 +362,7 @@ function renderPane() {
     ${optRow('FSR 4 upscaling', x ? 'Inside resolution, to 4K' : 'Inside resolution, to 1080p', 'Fsr', ['off', 'quality', 'balanced', 'performance', 'ultra'], ['Off', 'Quality', 'Balanced', 'Perf.', 'Ultra'])}
     ${toggleRow('Frame generation', fsrOn ? 'About twice the frames shown' : 'With FSR 4 only', 'FrameGen', !fsrOn)}
     ${optRow('FSR version', fsrOn ? '' : 'With FSR 4 only', 'FsrVersion', ['4', '3.1'], ['FSR 4', 'FSR 3.1'], !fsrOn)}
+    ${foldersSection()}
     <div class="section">VIctory</div>
     ${toggleRow('Relay', 'Sends work to the card ahead (faster)', 'Relay')}
     ${toggleRow('Logging', 'For debug runs: costs some frames', 'Logging')}
@@ -375,6 +377,74 @@ function renderPane() {
       ${g && g.from === 'added' ? `<button class="link" onclick="removeGame()">Remove from library</button>` : ''}
       <button class="link" onclick="openPane(false)">Close</button>
     </div>`;
+}
+
+// The folders in victory.toml (git-ignored), as Launcher.cmd's F and X set them: where the game is, and AMD's
+// FidelityFX DLLs for FSR 4 and frame generation. Checked by the launcher before they are saved.
+const folders = [
+  { key: 'game_dir', label: 'Game folder', hint: "The one with the game's game_*.exe: the game the launcher starts by default." },
+  { key: 'fidelityfx_dir', label: 'FidelityFX folder (FSR 4)', hint: "AMD's FidelityFX SDK DLLs (Kits\\FidelityFX\\signedbin). Not set: FSR 4 and frame generation stay off." },
+];
+function foldersSection() {
+  const p = state.paths || {};
+  return `<div class="section">Folders (victory.toml)</div>` + folders.map(f => `
+    <div class="opt" style="display:block"><div>${f.label}<span class="hint">${esc(f.hint)}</span></div>
+      <div style="display:flex; gap:8px; margin-top:8px">
+        <input id="path-${f.key}" value="${esc(p[f.key] || '')}" placeholder="not set" spellcheck="false"
+          style="flex:1; min-width:0; background:rgba(255,255,255,.08); border:1px solid var(--line); border-radius:6px; color:inherit; padding:6px 9px; font:inherit; font-size:13px">
+        <button class="btn" style="padding:6px 14px" onclick="savePath('${f.key}')">Save</button>
+      </div></div>`).join('');
+}
+async function savePath(key) {
+  const dir = document.getElementById(`path-${key}`).value;
+  const r = await call('set-path', { key, dir });
+  if (!r.ok) { toast(r.error || 'Not saved.'); return; }
+  toast(`Saved in victory.toml: ${r.dir}`);
+  await load();
+}
+
+// The game's own graphics (scripts\graphics-settings.txt, the same lines as the in-game F1 menu's first page).
+const levels = ['low', 'medium', 'high', 'ultra'];
+const levelNames = { custom: 'Custom', low: 'Low', medium: 'Medium', high: 'High (console)', ultra: 'Ultra' };
+function nice(s) { s = String(s).toLowerCase(); return s.charAt(0).toUpperCase() + s.slice(1); }
+function graphicsPreset() {
+  const items = (state.graphics || []).filter(i => i.presets);
+  const l = levels.findIndex((_, n) => items.every(i => i.value === i.presets[n]));
+  return l < 0 ? 'custom' : levels[l];
+}
+function graphicsSection() {
+  const items = state.graphics || [];
+  if (!items.length) return '';
+  const now = graphicsPreset();
+  let html = `<div class="section">Game graphics</div>
+    <div class="opt"><div>Graphics preset<span class="hint">High is the console's own settings. Applies at the next start.</span></div><div class="seg">${
+      levels.map(l => `<button class="${now === l ? 'on' : ''}" onclick="applyGraphicsPreset('${l}')">${levelNames[l]}</button>`).join('')
+    }${now === 'custom' ? '<button class="on" disabled>Custom</button>' : ''}</div></div>`;
+  let group = '';
+  items.forEach((it, n) => {
+    if (it.var === 'VICTORY_MENU_QUALITY') return;
+    if (it.group !== group) { group = it.group; html += `<div class="section">${esc(nice(group))}</div>`; }
+    html += `<div class="opt"><div>${esc(nice(it.label))}<span class="hint">${esc(it.about)} ${it.now ? 'In game: applies now.' : 'In game: needs a restart.'}</span></div><div class="seg">${
+      it.values.map(v => `<button class="${it.value === v.value ? 'on' : ''}" onclick="setGraphics(${n}, ${JSON.stringify(v.value).replace(/"/g, '&quot;')})">${esc(nice(v.name))}</button>`).join('')
+    }</div></div>`;
+  });
+  return html;
+}
+async function saveGraphics(values) {
+  const r = await call('save-graphics', values);
+  if (r && r.graphics) state.graphics = r.graphics;
+  render();
+}
+async function setGraphics(n, value) {
+  const it = state.graphics[n];
+  it.value = value;
+  await saveGraphics({ [it.var]: value, VICTORY_MENU_QUALITY: graphicsPreset() });
+}
+async function applyGraphicsPreset(level) {
+  const n = levels.indexOf(level), values = { VICTORY_MENU_QUALITY: level };
+  for (const it of state.graphics || []) if (it.presets) values[it.var] = it.presets[n];
+  await saveGraphics(values);
+  toast(`Graphics: ${levelNames[level]} (at the next start)`);
 }
 
 async function setOpt(key, value) {

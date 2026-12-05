@@ -66,7 +66,7 @@ impl Fields {
             MipLODBias: (if self.bias.is_nan() { 0.0 } else { self.bias } + lod_bias())
                 .clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX),
             MaxAnisotropy: if aniso {
-                self.anisotropy.clamp(1, 16)
+                anisotropy(self.anisotropy)
             } else {
                 1
             },
@@ -233,6 +233,16 @@ mod tests {
 pub(crate) fn lod_bias() -> f32 {
     static BIAS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *BIAS.get_or_init(|| std::env::var("VICTORY_LOD_BIAS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0))
+}
+
+/// The anisotropy of a sampler the title filters anisotropically with
+/// `asked` (`VICTORY_ANISO=<2..16>`: that in its place, the graphics menu's
+/// anisotropic filtering; unset: the title's own). Samplers without
+/// anisotropic filtering are left as they are.
+pub(crate) fn anisotropy(asked: u32) -> u32 {
+    static SET: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| std::env::var("VICTORY_ANISO").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| (1..=16).contains(v)));
+    set.unwrap_or(asked).clamp(1, 16)
 }
 
 /// The most detailed level any sampler with a mip filter samples

@@ -1,0 +1,59 @@
+# The graphics settings, in one table for both menus: the in-game F1 menu (crates\victory-gpu\src\host\menu.rs
+# compiles this file in: rebuild after changing it) and Launcher.cmd's Graphics screen (scripts\menu-amd.ps1 reads
+# it). Both save to %LOCALAPPDATA%\victory-belobug\victory-settings.txt, which scripts\start-amd.ps1 applies at
+# every start: VICTORY_MENU_... lines are the launcher's own choices, the others switches set as they are.
+#
+# One line a setting, fields split by |:
+#   page/group | switch | name | when | values | presets | about
+# page:    GAME GRAPHICS (the game's own graphics, the page the F1 menu and the launcher's G screen open on) or
+#          DISPLAY, FSR + PERFORMANCE (the layer's: console profile, output size, FSR, frame generation, speed)
+# when:    now (the F1 menu applies it at once) or restart (read once at start: applies at the next start)
+# values:  value=NAME;value=NAME;... An empty value leaves the switch unset (the build's or play-amd.ps1's own
+#          default). With no empty value the first one is what play-amd.ps1 sets.
+# presets: the values Low;Medium;High;Ultra set, or - (not part of the presets). High is the console's own
+#          settings (every engine switch unset), what plays by default.
+# Names are shown in capitals in the F1 menu, which has letters, digits, space and ! ( ) * + , - . / : < = > ? _ only.
+#
+# The engine switches (shadows, detail, trees, volumetrics, tessellation) are byte-checked patches of the title's
+# own quality settings for build 1.0.2.1 (crates\victory-loader\src\engine.rs, from VIctory-Hydra): the F1 menu
+# shows whether each one applied. On the 6700 XT the lower ones did not raise the frame rate (docs\run-amd-6700xt.md,
+# runs eg0-eg2): shorter distances mean more streaming, where this layer is weakest.
+#
+# The first line, VICTORY_MENU_QUALITY, is the preset itself: picking one sets every line with presets.
+GAME GRAPHICS/PRESET | VICTORY_MENU_QUALITY | GRAPHICS PRESET | restart | custom=CUSTOM;low=LOW;medium=MEDIUM;high=HIGH (CONSOLE);ultra=ULTRA | - | The game's graphics at once. High: the console's own. Ultra: sharper textures, filtering, more detail. Low: less of everything (not much faster here).
+GAME GRAPHICS/TEXTURES | VICTORY_TEXTURE_MAX | TEXTURE QUALITY | restart | =AUTO (1024);512=LOW (512);2048=HIGH (2048);4096=ULTRA (4096) | 512;;;2048 | The largest side of a streamed texture kept on the card. Auto: 1024, then 512 and 256 as video memory fills. Higher is sharper and needs more memory.
+GAME GRAPHICS/TEXTURES | VICTORY_ANISO | ANISOTROPIC FILTERING | restart | =GAMES OWN;2=2X;4=4X;8=8X;16=16X | 2;;;16 | Textures seen at an angle (roads, walls) kept sharp. Only where the game filters so already.
+GAME GRAPHICS/TEXTURES | VICTORY_LOD_BIAS | TEXTURE SHARPNESS | restart | =NORMAL;0.5=SOFTER (FASTER);1=SOFTEST;-0.5=SHARPER | 0.5;;; | Which detail level textures are read at: softer reads less memory.
+GAME GRAPHICS/SHADOWS | VICTORY_LOW_SHADOWS | SHADOW QUALITY | restart | =GAMES OWN;2048=HIGH (2048);1536=MEDIUM (1536);1280=LOW (1280);1024=LOWEST (1024) | 1024;1280;; | The size of the sun's shadow map: smaller is blurrier shadow edges.
+GAME GRAPHICS/SHADOWS | VICTORY_SHADOW_CASCADES | SHADOW CASCADES | restart | =4 (GAMES OWN);3=3;2=2;1=1 | 2;3;; | How many shadow maps cover near to far: fewer is less shadow detail in the distance.
+GAME GRAPHICS/SHADOWS | VICTORY_SHADOW_DIST | SHADOW DISTANCE | restart | =FULL;min=SHORT | min;;; | How far out things cast shadows.
+GAME GRAPHICS/SHADOWS | VICTORY_GRASS_SHADOWS | GRASS SHADOWS | restart | =ON;0=OFF | 0;0;; | Shadows cast by grass.
+GAME GRAPHICS/SHADOWS | VICTORY_SHADOW_EXTRAS | PARTICLE + GLASS SHADOWS | restart | =ON;0=OFF | 0;;; | Shadows of particles (smoke, fire) and the tinted shadows of glass.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_LOD_SCALE | LEVEL OF DETAIL | restart | =GAMES OWN;1.0=MAX (1.0);0.75=0.75;0.5=0.5;0.35=0.35;0.25=0.25 | 0.35;0.5;;1.0 | How far out models keep their detailed versions. The game's own: 0.75 on Series X, 0.5 on Series S.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_WORLD_DIST_SCALE | DRAW DISTANCE | restart | =FULL;0.8=0.8;0.6=0.6;0.4=0.4 | 0.8;;; | How far out the world's detail levels reach. Shorter: more pop-in while turning.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_SMALL_CULL | SMALL OBJECT CULLING | restart | =GAMES OWN;2=MORE (2X);3=MORE (3X);4.5=MOST (4.5X) | 3;2;; | Small far objects left out sooner.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_VEHICLE_LOD_BIAS | VEHICLE DETAIL | restart | =GAMES OWN;0.5=LOWER;1=LOWEST | 1;0.5;; | Cars and bikes switch to simpler models sooner.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_TREE_QUALITY | TREE QUALITY | restart | =GAMES OWN;low=LOW;med=MEDIUM;high=HIGH;ultra=ULTRA | low;med;;ultra | The detail of trees and their leaves.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_TREE_TESS | TREE TESSELLATION | restart | =ON;0=OFF | 0;;; | Finer tree trunks and branches up close.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_FOLIAGE_TIER | FOLIAGE DISTANCE | restart | =GAMES OWN;low=LOW | low;;; | How far out bushes and plants are drawn.
+GAME GRAPHICS/WORLD DETAIL | VICTORY_TESS_LOW | TESSELLATION + SURFACES | restart | =GAMES OWN;1=LOW | 1;;; | Tessellation and deep surfaces (mud, snow, sand) at their lowest.
+GAME GRAPHICS/LIGHTING | VICTORY_MENU_RT | RAY TRACING | restart | 1=ON;0=OFF (FASTER) | - | The game's ray-traced light and reflections. Off: about twice the frame rate, reflections wrong, indirect light from the light estimate.
+GAME GRAPHICS/LIGHTING | VICTORY_VOLUMETRIC_QUALITY | VOLUMETRICS (FOG, SHAFTS) | restart | =GAMES OWN;low=LOW;med=MEDIUM;high=HIGH;ultra=ULTRA | low;med;;ultra | The quality of fog, haze and light shafts.
+GAME GRAPHICS/LIGHTING | VICTORY_LOW_VOLUMETRIC | FOG + REFLECTION MAP | restart | =256 (GAMES OWN);1=128 (LOW) | 1;;; | The size of the map fog and reflections are worked out in.
+GAME GRAPHICS/LIGHTING | VICTORY_AMBIENT | LIGHT ESTIMATE (NO RT) | restart | 0.8=0.8;1=1;0.5=0.5;0=OFF | - | Without ray tracing: a stand-in for the indirect light, worked out from the frame. Off is too dark indoors.
+GAME GRAPHICS/LIGHTING | VICTORY_AMBIENT_REFLECT | REFLECTION LIMIT (NO RT) | restart | =0.5 (DEFAULT);1=1 (BRIGHTER);0.25=0.25 (DARKER);0=OFF | - | Without ray tracing: glossy reflections held to this multiple of the light around (off: leftover bright reflections show).
+DISPLAY, FSR + PERFORMANCE/DISPLAY | VICTORY_MENU_CONSOLE | CONSOLE PROFILE | restart | series-x=SERIES X;series-s=SERIES S (FASTER) | - | Series X: the game's own upscaler from 2/3 of the size. Series S: 1280x720 inside, FidelityFX to 1080p. About twice as fast on the 6700 XT.
+DISPLAY, FSR + PERFORMANCE/DISPLAY | VICTORY_MENU_OUTPUT | OUTPUT RESOLUTION | restart | 1440p=2560X1440;1080p=1920X1080 | - | The size of the picture in the window.
+DISPLAY, FSR + PERFORMANCE/DISPLAY | VICTORY_MENU_SCALE | SERIES X RENDER SCALE | restart | default=2/3 (DEFAULT);0.58=0.58 (FASTEST);0.75=0.75;0.85=0.85;1.0=1.0 (NATIVE) | - | The size the game draws at, of the output. Smaller is faster and softer.
+DISPLAY, FSR + PERFORMANCE/DISPLAY | VICTORY_PANEL | STATS PANEL (F3) | now | 0=OFF;1=ON | - | Frame rate, frame times and memory, top left.
+DISPLAY, FSR + PERFORMANCE/UPSCALING | VICTORY_FSR_4K | FSR 4 UPSCALING (AMD PC) | restart | =OFF (GAMES OWN);quality=QUALITY;balanced=BALANCED;performance=PERFORMANCE;ultra=ULTRA PERFORMANCE | - | AMD FSR 4 in place of the game's own upscaler. Series X to 4K (quality 2560x1440 inside), Series S to 1080p (quality 1280x720).
+DISPLAY, FSR + PERFORMANCE/UPSCALING | VICTORY_FSR_FRAMEGEN | FRAME GENERATION (AMD) | restart | =OFF;1=ON (2X SHOWN) | - | A made frame between each two the game draws: about twice the frames shown, the same game frame rate and input delay.
+DISPLAY, FSR + PERFORMANCE/UPSCALING | VICTORY_FSR_PROVIDER | FSR VERSION | restart | =FSR 4 (DEFAULT);3=FSR 3.1 (FASTER) | - | FSR 3.1: about 7 pct faster on this card, softer, more one-frame glitches in tests.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_MENU_RELAY | RELAY (SEND WORK AHEAD) | restart | 1=ON (FASTER);0=OFF | - | Submissions sent ahead of the card: about 70 pct more frames.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_PIPELINE_WAIT_MS | WAIT FOR NEW SHADERS (MS) | restart | =500 (DEFAULT);100=100;30=30;0=0 (NEVER) | - | A frame waits this long for a shader being made, then draws without it: less is shorter freezes, more pop-in. Prepare below makes them ahead.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_TEXTURE_LOOK_MS | TEXTURE STREAMING CHECKS (MS) | restart | 250=250;100=100;=OFF (SLOWER STREAMING) | - | How often textures waiting for more of their memory are looked at: lower shows them sooner.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_TEXTURE_BUDGET_MB | TEXTURE MEMORY BUDGET | restart | =AUTO;4096=4 GB;6144=6 GB;8192=8 GB | - | Video memory card copies of textures may fill. Auto: from what the driver says is free.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_CARD_AWAKE | KEEP CARD CLOCKS UP | restart | 1=ON;0=OFF | - | A small queue kept busy so the driver does not clock the card down between submissions. Off saves power, costs frame rate.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_PORT_CONSTANTS | CONSTANTS HEAP IN PLACE | restart | 1=ON;0=OFF | - | The card reads the game's constants where the game writes them, with no copy.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_TEXTURE_NO_WAIT | TEXTURE NO WAIT | restart | 1=ON;0=OFF | - | Frames do not wait for textures still being copied.
+DISPLAY, FSR + PERFORMANCE/PERFORMANCE | VICTORY_VRS | VARIABLE RATE SHADING | now | =OFF;soft=EDGES COARSER;2x2=ALL 2X2 (FASTEST) | - | Shades fewer pixels: soft keeps the middle full, coarser toward the edges. Changed at once.
