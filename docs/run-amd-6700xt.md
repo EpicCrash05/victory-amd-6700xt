@@ -1965,3 +1965,11 @@ All runs: Series S, relay, RT on, `VICTORY_PIPELINE_WAIT_MS=30`, the same start 
 
 - Made the default with ray tracing (`play-amd.ps1`), with an RT BARRIER SKIP line (On / Off) in
   `scripts\graphics-settings.txt` for F1 and both launchers.
+
+### 2026-12-06 09:50 ET: the texture upload pass at 10 ms (VICTORY_TEXTURE_STAGE_MS=10), made the default
+
+- Downtown route, Series S with ray tracing, 7-minute runs, minutes 4-7, A-B-B-A: sa1 15.79, sb1 17.12,
+  sb2 15.66, sa2 15.54 -> 15.67 without, 16.39 with. Textures due 8,540 -> 1,245, uploads about +11%; the
+  oldest due stays at about 900-1,300 frames whatever the pass time.
+- Serving rechecks after fresh slots (ka1 16.56, kb1 15.14, kb2 14.62, ka2 16.53): worse, textures due
+  about 9,760; not ported here. SSE4a/write-site ports (ca/cb): 15.42 vs 15.36, no change; not ported.

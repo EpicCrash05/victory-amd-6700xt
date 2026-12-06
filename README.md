@@ -195,6 +195,18 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-06 (last updated 09:50 US Eastern)
+
+- **Textures arrive sooner: the texture upload pass gets 10 ms a frame instead of 6.** On the downtown
+  benchmark route with ray tracing (Series S profile), the textures waiting to be uploaded fell from about
+  8,540 to 1,245 and uploads went up about 11%, so far fewer surfaces show blurry or missing textures while
+  the world streams in. Four runs in A-B-B-A order, minutes 4 to 7: 15.67 fps without, 16.39 fps with
+  (`VICTORY_TEXTURE_STAGE_MS=10`, now set by `scripts\play-amd.ps1`). A few textures still wait a long
+  time; that tail is the next thing to work on.
+- Tried and left off: serving textures that are only being looked at again after the new ones (14.88 vs
+  16.55 fps, more textures waiting), and two processor-instruction ports (no fps change).
+- Playing still runs with all logging off.
+
 ### 2026-12-05 (last updated 19:22 US Eastern)
 
 - **A fixed benchmark route, so tests measure the same thing every run.** With

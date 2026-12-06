@@ -69,6 +69,9 @@ $settings = @{
     # Texture slots waiting for more of their memory looked at every 250 ms at most (unset: up to ~4 s of passes,
     # 13-18 s measured): a texture first seen in part shown whole in 4.7 s on average, not 10.1 (runs 135, 139).
     VICTORY_TEXTURE_LOOK_MS = '250'
+    # The texture upload pass gets 10 ms a frame (x3 with 1,024+ due) once the world is settled, not 6: on the
+    # downtown route with RT, textures due 8,540 -> 1,245 and fps 15.7 -> 16.4 (A-B-B-A sa/sb, 2026-12-06).
+    VICTORY_TEXTURE_STAGE_MS = '10'
 }
 if ($Relay) {
     $settings.VICTORY_RELAY = '2'; $settings.VICTORY_RELAY_COPY = '1'
