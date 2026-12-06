@@ -208,6 +208,15 @@ pub fn run(
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
     }
+    // A fixed benchmark route (VICTORY_BENCH_ROUTE=downtown|drive, off
+    // without it): the game's script tick hooked to take the player along
+    // (ported from upstream VIctory-xmem 2d1a3ec6b).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::bench_route::apply_asked(image.base(), size) };
+    }
     // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots.
     #[cfg(windows)]

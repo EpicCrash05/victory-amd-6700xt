@@ -3,13 +3,15 @@
 #   scripts\trial-amd.ps1 -Name run82 -Console series-s -Minutes 5 -Settings 'VICTORY_KEYS=30:Enter,40:Enter;VICTORY_RELAY=2'
 # Logs: %LOCALAPPDATA%\victory-belobug\logs\trials\<Name>.log
 # -Victory <exe> (with -Bare): another build's victory.exe, run from its own folder.
-param([string]$Name, [string]$Settings = '', [int]$Minutes = 4, [switch]$Bare, [string]$Console = 'series-x', [string]$Victory = '', [switch]$Relay, [switch]$NoRayTracing)
+param([string]$Name, [string]$Settings = '', [int]$Minutes = 4, [switch]$Bare, [string]$Console = 'series-x', [string]$Victory = '', [switch]$Relay, [switch]$NoRayTracing, [string]$Route = '')
 # Logs hold the title's data: outside this tree (docs\asset-policy.md).
 $dir = Join-Path $env:LOCALAPPDATA 'victory-belobug\logs\trials'
 New-Item -ItemType Directory -Force $dir | Out-Null
 $log = Join-Path $dir "$Name.log"
 $more = @{}
 foreach ($kv in ($Settings -split ';' | Where-Object { $_ })) { $k, $v = $kv -split '=', 2; $more[$k.Trim()] = $v.Trim() }
+# -Route downtown|drive: the fixed benchmark route (VICTORY_BENCH_ROUTE), the same places every run.
+if ($Route) { $more['VICTORY_BENCH_ROUTE'] = $Route }
 # Trials read the log (frame rate, crashes): it stays on here, though playing turns it off.
 if (-not $more.Contains('VICTORY_LOG')) { $more['VICTORY_LOG'] = 'info' }
 # The F1 menu in a trial saves to a file of the trial's own, not to the settings the launcher plays with.

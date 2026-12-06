@@ -195,8 +195,22 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
-### 2026-12-05 (last updated 18:19 US Eastern)
+### 2026-12-05 (last updated 19:22 US Eastern)
 
+- **A fixed benchmark route, so tests measure the same thing every run.** With
+  `VICTORY_BENCH_ROUTE=downtown` the layer drives the player itself: a car flies a 2,400 m square
+  over the city's densest blocks at 30 m/s and 40 m up, the camera sweeping, at 12:00 with the clock
+  paused, sunny weather and no wanted level (`drive`: the game's AI drives a loop in the hills,
+  experimental). Ported from upstream VIctory-xmem (2d1a3ec6b and its revision 24abbb25c), which
+  follows ViceHook's (MIT) way of calling the game's script functions; for game build 1.0.2.1 only,
+  checked at start. Our old test (a camera sweep from a save) swung between 12 and 22 fps from run to
+  run, enough to turn a switch's noise into a "+37%". A **BENCHMARK ROUTE** line (Off / Downtown flight /
+  Hills drive) is in the F1 menu and both launchers, and `scripts\trial-amd.ps1 -Route downtown`
+  uses it. Leave it off to play. Fixed here: the revision froze the player before moving them,
+  so the move did nothing and the route gave up waiting for the ground at its start; now the player
+  is moved first, then held over the start until the ground loads (8 s here). With ray tracing on, a
+  7-minute run averaged 19.7 fps over minutes 4 to 7, and the flight still shows textures arriving
+  late (next item to work on).
 - **Ray tracing: the card's waits between passes that only read are left out (RT BARRIER SKIP).**
   The game puts about 990 barrier groups a frame in its lists, and each became a wait for all of
   the card's earlier work. With ray tracing, the waits after groups that only follow reads are now
@@ -324,7 +338,7 @@ Note: playing still runs with all logging off.
   `scripts\play-amd.ps1` (and so `Launcher.cmd`) starts the game with
   `VICTORY_LOG=off`. For a long debug run, turn on option 16 ("Logging") in
   the launcher, or pass `-More @{VICTORY_LOG='info'}`. Trials
-  (`scripts	rial-amd.ps1`) keep their log on, since they read it.
+  (`scripts\trial-amd.ps1`) keep their log on, since they read it.
 - **Keypads, screens and glossy counters no longer glare white without ray
   tracing.** Without rays the game's glossy reflections mirror the open sky's
   light indoors. They are now held to half of the light around them
