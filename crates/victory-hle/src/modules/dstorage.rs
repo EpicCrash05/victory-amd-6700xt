@@ -655,18 +655,34 @@ fn scheduler() -> Option<&'static Scheduler> {
             std::env::var("VICTORY_DSTORAGE_WORKERS").ok().and_then(|v| v.trim().parse().ok()),
             std::thread::available_parallelism().map_or(4, |n| n.get()),
         );
+        // The workers' priority (`VICTORY_DSTORAGE_PRIORITY=<-2..2>`; unset or 0:
+        // normal, as before). From DEATHGUYJ de60d22b40: below the frame's threads
+        // the workers take only processors the frame does not want; there -2 gave
+        // +11.2 % downtown on a Series X build (off here until measured).
+        let priority = std::env::var("VICTORY_DSTORAGE_PRIORITY")
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .map_or(0, |p| p.clamp(-2, 2));
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
                     .spawn({
                         let index = *i;
-                        move || work(scheduler, index)
+                        move || {
+                            #[cfg(windows)]
+                            if priority != 0 {
+                                use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                                // SAFETY: this thread's own priority.
+                                unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                            }
+                            work(scheduler, index)
+                        }
                     })
                     .is_ok()
             })
             .count();
-        tracing::info!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, priority, "dstorage: workers (VICTORY_DSTORAGE_PRIORITY)");
     });
     Some(scheduler)
 }

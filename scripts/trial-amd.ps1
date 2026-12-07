@@ -40,9 +40,9 @@ $job = Start-Job -ScriptBlock {
         foreach ($k in $more.Keys) { Set-Item "Env:$k" $more[$k] }
         if (-not $env:VICTORY_CACHE_DIR) { $env:VICTORY_CACHE_DIR = Join-Path $env:LOCALAPPDATA 'victory-belobug\cache' }
         if ($victory) { Set-Location (Split-Path (Split-Path (Split-Path $victory))) } else { $victory = '.\target\diag\victory.exe' }
-        & $victory run $gameExe --console $console --execute *>&1 | Out-File -Encoding utf8 $log
+        & $victory run $gameExe --console $console --execute *>&1 | Out-File -Encoding utf8 -Width 4096 $log
     } else {
-        & .\scripts\play-amd.ps1 -Exe $gameExe -More $more -Console $console @flags *>&1 | Out-File -Encoding utf8 $log
+        & .\scripts\play-amd.ps1 -Exe $gameExe -More $more -Console $console @flags *>&1 | Out-File -Encoding utf8 -Width 4096 $log
     }
 } -ArgumentList $repo, $more, $log, $bareFlag, $Console, $gameExe, $Victory, @{ Relay = $Relay.IsPresent; NoRayTracing = $NoRayTracing.IsPresent }
 $start = Get-Date; $p = $null

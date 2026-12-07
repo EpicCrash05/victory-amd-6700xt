@@ -3393,7 +3393,12 @@ impl State {
             return;
         }
         // The ray-tracing structure builder's stages run all or none.
-        if crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs() {
+        let builder_off = crate::pipeline::is_builder(self.pipeline as This) && {
+            let runs = crate::pipeline::builder_runs_at(self.pipeline as This);
+            crate::pipeline::trace_builder(self.pipeline as This, "dispatch", [x, y, z], list as *const _ as usize, runs);
+            !runs
+        };
+        if builder_off {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             {
@@ -4502,12 +4507,13 @@ impl State {
             let n = rects as usize;
             list.defer_host_read(from, n * 3 * stride, move || {
                 // The vertices are read through the kernel, at submission; in
-                // place only if that fails, with no change of mapping under
-                // the read (see `crate::watch::title_memory_reading`): while
-                // the world streams a change is under way most of the time,
-                // and this is the thread that submits.
+                // place only if that fails, with no change of mapping of their
+                // bytes under the read (see `crate::watch::title_memory_reading_of`):
+                // while the world streams a change is under way most of the
+                // time, and this is the thread that submits.
                 let mut read = vec![0u8; n * 3 * stride];
-                let held = (!crate::host::read_into(from as *const u8, &mut read)).then(crate::watch::title_memory_reading);
+                let held = (!crate::host::read_into(from as *const u8, &mut read))
+                    .then(|| crate::watch::title_memory_reading_of(from, n * 3 * stride));
                 // SAFETY: the vertices lie in a title buffer (checked when
                 // recorded) and the scratch memory is the list's.
                 let (src, dst) = unsafe {
@@ -4710,9 +4716,12 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         }
-        if crate::pipeline::skips_rt_skin(self.pipeline as This)
-            || crate::pipeline::is_builder(self.pipeline as This) && !crate::pipeline::builder_runs()
-        {
+        let builder_off = crate::pipeline::is_builder(self.pipeline as This) && {
+            let runs = crate::pipeline::builder_runs_at(self.pipeline as This);
+            crate::pipeline::trace_builder(self.pipeline as This, "indirect", [kind, stride, max], list as *const _ as usize, runs);
+            !runs
+        };
+        if crate::pipeline::skips_rt_skin(self.pipeline as This) || builder_off {
             return false;
         }
         const DRAW: u32 = 0;

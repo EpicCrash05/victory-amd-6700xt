@@ -1828,15 +1828,31 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
         // (`crate::shadow::card_room_kept`) and for the render targets a
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
-        Some([budget, used, ..]) => room_at(
-            budget,
-            used,
-            crate::pool::texture_room(),
-            crate::shadow::card_room_kept() + targets_room_kept(),
-            room_percent(),
-        ),
+        Some([budget, used, ..]) => {
+            let free_in_blocks = crate::pool::texture_room();
+            room_at(budget, used, free_in_blocks, crate::shadow::card_room_kept() + targets_room_kept(), room_percent())
+                || room_in_blocks().is_some_and(|least| free_in_blocks >= least)
+        }
         None => filled < WITHOUT_BUDGET,
     }
+}
+
+/// `VICTORY_ROOM_IN_BLOCKS=<MB>` (off unless set): the texture queue has room
+/// while our own blocks of textures have at least that much free, however
+/// full the card is. Ray tracing on Series S (2026-12-04, rtb): the card at
+/// 97 % of its budget two minutes in, 1,883 of 3,776 MB of blocks held by no
+/// texture, and textures picked by index waited for room the whole time
+/// (glitchy road textures while driving). Textures that fit in those holes
+/// cost the card nothing new; pair with `VICTORY_POOL_NO_GROW=1` so ones that
+/// fit nowhere do not make new blocks.
+#[cfg(windows)]
+fn room_in_blocks() -> Option<u64> {
+    static LEAST: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *LEAST.get_or_init(|| {
+        let mb = std::env::var("VICTORY_ROOM_IN_BLOCKS").ok()?.trim().parse::<u64>().ok().filter(|&mb| mb > 0)?;
+        tracing::info!(mb, "the texture queue has room while the texture blocks have this much free (VICTORY_ROOM_IN_BLOCKS)");
+        Some(mb << 20)
+    })
 }
 
 /// [`room`] for a card with a budget: what our own blocks of textures have

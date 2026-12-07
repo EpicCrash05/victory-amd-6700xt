@@ -108,7 +108,23 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # The builder every 2nd frame (2026-12-05, runs bc1/bc2/bc4, Series S, minutes 4-7): 13.7 fps every frame, 16.1 every
 # 2nd (the picture the same in screenshots), 19.7 every 4th (specks on characters). The launchers' and F1's
 # RT STRUCTURE UPDATES line (VICTORY_BVH_BUILD_EVERY) changes it; F1 at once.
-if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILD_EVERY = '2' }
+# Then every 16th with the top-level structure (the ~1,970 instances' TLAS) built every frame (2026-12-06, Series S,
+# downtown, minutes 4-7, 3 interleaved runs each): every 16th 22.46 fps, every 16th + top level every frame 21.93,
+# every 8th + top level 20.03. The top level every frame takes away the crosshatch over plazas and water seen with
+# the builder every Nth frame (recordings vt8b/vt8c) for ~2%. VICTORY_BVH_TLAS_EVERY_FRAME=0 leaves it out.
+if (-not $NoRayTracing) {
+    $settings.VICTORY_BVH_BUILD_EVERY = '16'; $settings.VICTORY_BVH_TLAS_EVERY_FRAME = '1'
+}
+# Series S with ray tracing: the settings every winning run above had (the RT mix, 2026-12-06): DirectStorage
+# workers below normal priority, 2 shadow cascades, low volumetrics, no extra shadows or grass shadows, the window
+# drawn first, range locks, and the pool's free room reused in blocks without growing (the room pair).
+# Every 16th + mix 23.58 fps against 17.5 with the builder every 2nd alone.
+if (-not $NoRayTracing -and $Console -eq 'series-s') {
+    $settings.VICTORY_DSTORAGE_PRIORITY = '-2'; $settings.VICTORY_SHADOW_CASCADES = '2'
+    $settings.VICTORY_LOW_VOLUMETRIC = '1'; $settings.VICTORY_SHADOW_EXTRAS = '0'; $settings.VICTORY_GRASS_SHADOWS = '0'
+    $settings.VICTORY_WINDOW_FIRST = '1'; $settings.VICTORY_MAPPING_RANGES = '1'
+    $settings.VICTORY_ROOM_IN_BLOCKS = '256'; $settings.VICTORY_POOL_NO_GROW = '1'; $settings.VICTORY_PIPELINE_WAIT_MS = '30'
+}
 # With ray tracing the waits of the title's barrier groups that follow only reads and come before no buffer write
 # are left out (VICTORY_GROUP_SKIP; the write-after-read waits kept, VICTORY_GROUP_SKIP_WAR), the picture right (gwb).
 # Series S, minutes 4-7: 17.4 fps on average over six runs against 17.1 over three without (2026-12-05): within

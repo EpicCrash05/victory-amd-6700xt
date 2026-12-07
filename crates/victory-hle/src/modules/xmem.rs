@@ -1304,8 +1304,10 @@ pub extern "system" fn XMemMapPhysicalPages(
     // Until the pages are mapped again: `unmap` takes whole views away and
     // maps what stays of them again, and a mapped view is a reservation
     // until it is committed. A read of title memory in place must not fall
-    // into that gap (`victory_gpu::title_memory_remapping`).
-    let _changing = victory_gpu::title_memory_remapping();
+    // into that gap (`victory_gpu::title_memory_remapping`); with
+    // `VICTORY_MAPPING_RANGES=1` reads of other bytes go on (`reach`).
+    let (start, end) = reach(&physical, base, n * PAGE);
+    let _changing = victory_gpu::title_memory_remapping_of(start, end - start);
     unmap(&mut physical, base, n * PAGE);
     let Some(pages) = pages else {
         return address;
@@ -1388,8 +1390,10 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
     let _costed = Costed::begin(None);
     let _busy = Busy::begin();
     let mut physical = physical();
-    // As in `XMemMapPhysicalPages`: no read in place meets the gap.
-    let _changing = victory_gpu::title_memory_remapping();
+    // As in `XMemMapPhysicalPages`: no read in place meets the gap, and reads
+    // of other bytes go on.
+    let (start, end) = reach(&physical, to, len);
+    let _changing = victory_gpu::title_memory_remapping_of(start, end - start);
     unmap(&mut physical, to, len);
     for k in (0..len).step_by(PAGE) {
         if from == 0 {
@@ -1442,7 +1446,9 @@ pub fn map_aliases(ranges: &[(u64, u64, u64)]) -> bool {
             ops.push(Op::new(to, slice.flatten()));
             at += 1;
         }
-        let _changing = victory_gpu::title_memory_remapping();
+        // The pages of the group and the views reaching out of each (`reach`).
+        let ranges: Vec<(usize, usize)> = ops.iter().map(|op| reach(&physical, op.at, PAGE)).collect();
+        let _changing = victory_gpu::title_memory_remapping_of_ranges(&ranges);
         ok &= change(&mut physical, ops);
     }
     ok
@@ -1480,7 +1486,9 @@ fn scatter(wanted: &[(usize, usize)]) -> bool {
         if let Some(costed) = &mut costed {
             costed.pages = Some(ops.len());
         }
-        let _changing = victory_gpu::title_memory_remapping();
+        // The pages of the group and the views reaching out of each (`reach`).
+        let ranges: Vec<(usize, usize)> = ops.iter().map(|op| reach(&physical, op.at, PAGE)).collect();
+        let _changing = victory_gpu::title_memory_remapping_of_ranges(&ranges);
         ok &= change(&mut physical, ops);
     }
     ok
@@ -1931,6 +1939,31 @@ fn commit_limit_message(
         "Close other applications or increase the Windows paging file size, then retry.\n",
     );
     message
+}
+
+/// Start and end of the bytes whose mapping `unmap(physical, base, len)` and
+/// a mapping of `[base, base + len)` again change: the range, and the whole
+/// of the views reaching out of it (`unmap` takes such a view away and maps
+/// what stays of it again). Taken before the change, while the views are
+/// what it finds, for [`victory_gpu::title_memory_remapping_of`]. After
+/// SovietBearz0r's a160a21 (rgroenewoudt/ReVIctory).
+fn reach(physical: &Physical, base: usize, len: usize) -> (usize, usize) {
+    let end = base.saturating_add(len);
+    if len == 0 {
+        return (base, end); // `unmap` changes nothing
+    }
+    let mut reach = (base, end);
+    // As `unmap` finds them: the view holding `base`, the last starting
+    // inside (views do not overlap).
+    if let Some((&at, &(size, _))) = physical.views.range(..=base).next_back()
+        && at + size > base
+    {
+        reach = (at, end.max(at + size));
+    }
+    if let Some((&at, &(size, _))) = physical.views.range(base + 1..end).next_back() {
+        reach.1 = reach.1.max(at + size);
+    }
+    reach
 }
 
 /// Returns `[base, base + len)` to placeholders; views reaching past it

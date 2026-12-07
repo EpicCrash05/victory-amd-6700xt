@@ -122,6 +122,18 @@ const REACHED_M: f32 = 40.0;
 const LEG_LIMIT: Duration = Duration::from_secs(600);
 /// The longest the drive's start waits for the ground to stream in.
 const GROUND_WAIT: Duration = Duration::from_secs(60);
+/// downtown: how long the player is held high over the corner before being
+/// dropped onto it instead ([`Phase::FlyDrop`]): at 300 m the probe sometimes
+/// never finds the ground (8 of ~35 runs gave up at 60 s), while a player
+/// on the ground has its collision streamed in around them.
+const HOLD_WAIT: Duration = Duration::from_secs(20);
+/// downtown: the height over the corner's old probe the player is dropped
+/// from, and how long the drop may take before the route gives up.
+const DROP_Z: f32 = 80.0;
+const DROP_WAIT: Duration = Duration::from_secs(180);
+/// Frames the dropped player must stand still (speed under 0.2 m/s) to count
+/// as landed.
+const LANDED_FRAMES: u32 = 30;
 
 /// Whether a drive leg has run past its limit without reaching its goal.
 fn leg_stalled(taken: Duration, dist: f32) -> bool {
@@ -548,22 +560,33 @@ fn game_block() -> Option<u64> {
     if slot >= 0 {
         return read::<u64>(array + slot as u64 * 8).filter(|b| *b != 0);
     }
+    let slot = *matching_slots().first()?;
+    TLS_SLOT.store(slot as i64, Ordering::Relaxed);
+    tracing::info!(slot, "bench route: the game's TLS block found");
+    read::<u64>(array + slot * 8).filter(|b| *b != 0)
+}
+
+/// Every TLS slot of this thread whose block looks like the game's (see
+/// [`game_block`]). More than one can: a run took slot 11 where the others
+/// took 12, and then found no task types (runs mw1, ms3), so a lookup that
+/// fails tries the others ([`token_for`]).
+fn matching_slots() -> Vec<u64> {
+    let array = tls_array();
     let base = BASE.load(Ordering::Relaxed) as u64;
-    let size = image_size(base as usize)? as u64;
-    for slot in 0..64u64 {
-        let Some(block) = read::<u64>(array + slot * 8).filter(|b| *b != 0) else {
-            continue;
-        };
-        let context = read::<u64>(block + 0x1478).filter(|c| *c != 0);
-        let vtable = context.and_then(read::<u64>);
-        let other = read::<u64>(block + 0x1470).filter(|c| *c != 0);
-        if vtable.is_some_and(|v| v >= base && v < base + size) && other.is_some() {
-            TLS_SLOT.store(slot as i64, Ordering::Relaxed);
-            tracing::info!(slot, "bench route: the game's TLS block found");
-            return Some(block);
-        }
-    }
-    None
+    let Some(size) = image_size(base as usize).map(|s| s as u64) else {
+        return Vec::new();
+    };
+    (0..64u64)
+        .filter(|slot| {
+            let Some(block) = read::<u64>(array + slot * 8).filter(|b| *b != 0) else {
+                return false;
+            };
+            let context = read::<u64>(block + 0x1478).filter(|c| *c != 0);
+            let vtable = context.and_then(read::<u64>);
+            let other = read::<u64>(block + 0x1470).filter(|c| *c != 0);
+            vtable.is_some_and(|v| v >= base && v < base + size) && other.is_some()
+        })
+        .collect()
 }
 
 /// The calling script program: `[block + 0x1478]->vtbl[4]()`.
@@ -587,6 +610,24 @@ fn current_program() -> Step<u64> {
 /// +0x144); a module's 136-byte type records are at [module + 0x30], the
 /// type's hash at +0x10 of each.
 fn token_for(type_hash: u64) -> Step<u32> {
+    let first = token_in_program(type_hash);
+    if first.is_ok() {
+        return first;
+    }
+    let tried = TLS_SLOT.load(Ordering::Relaxed);
+    for slot in matching_slots().into_iter().filter(|s| *s as i64 != tried) {
+        TLS_SLOT.store(slot as i64, Ordering::Relaxed);
+        if let Ok(token) = token_in_program(type_hash) {
+            tracing::info!(slot, was = tried, "bench route: the game's TLS block is another slot's");
+            return Ok(token);
+        }
+    }
+    TLS_SLOT.store(tried, Ordering::Relaxed);
+    first
+}
+
+/// [`token_for`] in the program of the TLS slot taken now.
+fn token_in_program(type_hash: u64) -> Step<u32> {
     let program = current_program()?;
     let none = || RouteError::Failed("no vehicle task type in this script program".into());
     let table = read::<u64>(program + 0x148).ok_or_else(none)?;
@@ -759,6 +800,9 @@ enum Phase {
     Setup,
     /// downtown: the player held at the corner until the ground loads.
     FlyGround(Instant),
+    /// downtown: the player dropped at the corner after [`HOLD_WAIT`]; the
+    /// frames it has stood still, until it lands or the ground is found.
+    FlyDrop(Instant, u32),
     /// downtown: the Blista being made at the corner.
     FlySpawn(Spawning),
     Fly(Flight),
@@ -911,13 +955,50 @@ impl Driver {
                         freeze(me, false)?;
                         Phase::FlySpawn(spawn_blista(x, y, z + 0.5, 0.0)?)
                     }
-                    None if since.elapsed() > GROUND_WAIT => {
-                        return Err(RouteError::Failed(format!(
-                            "the ground at the corner did not load in {} s",
-                            GROUND_WAIT.as_secs()
-                        )));
+                    None if since.elapsed() > HOLD_WAIT => {
+                        // Not found from up high: drop the player onto the
+                        // corner, so that the game streams in what is under them.
+                        tracing::warn!(
+                            "bench route: downtown: no ground at the corner after {} s held; dropping the player onto it",
+                            HOLD_WAIT.as_secs()
+                        );
+                        let me = player()?;
+                        freeze(me, false)?;
+                        teleport(me, x, y, DROP_Z)?;
+                        Phase::FlyDrop(Instant::now(), 0)
                     }
                     None => Phase::FlyGround(since),
+                }
+            }
+            Phase::FlyDrop(since, still) => {
+                let (x, y) = bench::DOWNTOWN_CORNER;
+                let v = vector(x, y, 0.0);
+                call(REQUEST_COLLISION_AT_COORD, &[v[0], v[1]])?;
+                let me = player()?;
+                let landed = still >= LANDED_FRAMES;
+                let ground = match ground_z(x, y)? {
+                    Some(z) => Some(z),
+                    // Stood still on something: the ground is under its feet.
+                    None if landed => Some(coords(me)?.2 - 1.0),
+                    None => None,
+                };
+                match ground {
+                    Some(z) => {
+                        tracing::info!(z, since = since.elapsed().as_secs_f32(), "bench route: downtown: ground found after the drop");
+                        teleport(me, x + 3.0, y, z + 1.0)?;
+                        Phase::FlySpawn(spawn_blista(x, y, z + 0.5, 0.0)?)
+                    }
+                    None if since.elapsed() > DROP_WAIT => {
+                        return Err(RouteError::Failed(format!(
+                            "the ground at the corner did not load in {} s held and {} s dropped",
+                            HOLD_WAIT.as_secs(),
+                            DROP_WAIT.as_secs()
+                        )));
+                    }
+                    None => {
+                        let speed = f32::from_bits(call(GET_ENTITY_SPEED, &[me.0[0], me.0[1]])?[0] as u32);
+                        Phase::FlyDrop(since, if speed < 0.2 { still + 1 } else { 0 })
+                    }
                 }
             }
             Phase::FlySpawn(mut spawning) => {

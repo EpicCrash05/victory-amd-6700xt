@@ -195,6 +195,33 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-06, evening (last updated 22:57 US Eastern)
+
+- **Ray tracing on Series S: about 17.5 to about 22 fps on the downtown route, with the picture fixed.** The
+  title's ray-tracing structures are now rebuilt every 16th frame instead of every 2nd, and the top-level
+  structure (where every object stands) is still rebuilt every frame, so objects never trail their own
+  reflections or shadows. Without that, every-16th showed a crosshatch over plazas and water; with it,
+  none in the recordings. The cost is about 2%. Ten 7-minute runs on the benchmark route, minutes 4 to 7,
+  three per setup, no crashes:
+
+  | Setting | fps |
+  |---|---|
+  | every 16th | 22.46 |
+  | every 16th + top level every frame (now the default) | 21.93 |
+  | every 8th + top level every frame | 20.03 |
+
+  How it works: the title records the structure builder's work on its job threads and plays it back on its
+  render thread later, so the layer tells the top-level stages apart by the title's own shader programs in
+  that stream (`VICTORY_BVH_TLAS_EVERY_FRAME=1`; `VICTORY_BVH_BUILD_EVERY` sets the rate).
+- **New play defaults for Series S with ray tracing** (`scripts\play-amd.ps1`): DirectStorage workers below
+  normal priority, 2 shadow cascades, low volumetrics, no extra or grass shadows, the window drawn first,
+  locks per memory range, and texture room reused inside the existing blocks (`VICTORY_ROOM_IN_BLOCKS=256`
+  with `VICTORY_POOL_NO_GROW=1`). Every winning run had these.
+- The benchmark route retries a slot instead of giving up when a corner's ground loads slowly, and trial
+  logs keep their full lines.
+- Checked with this repository's own build and only the route set: stable for 7 minutes, 21.54 fps in minutes 4 to 7.
+- Playing still runs with all logging off.
+
 ### 2026-12-06 (last updated 09:50 US Eastern)
 
 - **Textures arrive sooner: the texture upload pass gets 10 ms a frame instead of 6.** On the downtown

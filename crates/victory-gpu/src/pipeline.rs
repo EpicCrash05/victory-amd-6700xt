@@ -337,15 +337,31 @@ fn ray_skinning_programs_are_known_by_name() {
 /// ray-tracing structures, which are not built: the structure builder is off
 /// (`VICTORY_BVH_BUILDER` not 1), so nothing reads what they write.
 /// `VICTORY_RT_SKIN=1` runs them anyway.
+///
+/// `VICTORY_RT_SKIN_WITH_BUILD=1` (off): with the builder on, the skinning
+/// passes also sit out the frames [`build_every`] leaves the builder out of
+/// (nothing builds from that frame's poses), and run with it in the others.
 #[cfg(windows)]
 pub(crate) fn skips_rt_skin(this: This) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    !this.is_null()
-        && pipeline(this).rt_skin
-        && *ON.get_or_init(|| {
-            std::env::var_os("VICTORY_BVH_BUILDER").is_none_or(|v| v != "1")
-                && std::env::var_os("VICTORY_RT_SKIN").is_none_or(|v| v != "1")
-        })
+    static WITH_BUILD: OnceLock<bool> = OnceLock::new();
+    if this.is_null() || !pipeline(this).rt_skin {
+        return false;
+    }
+    if *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_BVH_BUILDER").is_none_or(|v| v != "1")
+            && std::env::var_os("VICTORY_RT_SKIN").is_none_or(|v| v != "1")
+    }) {
+        return true;
+    }
+    *WITH_BUILD.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_RT_SKIN_WITH_BUILD").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("the ray-tracing skinning passes run only in frames the structure builder runs (VICTORY_RT_SKIN_WITH_BUILD)");
+        }
+        on
+    }) && builder_allowed()
+        && !build_this_frame()
 }
 
 /// `VICTORY_BVH_QUARANTINE=1`: what the structure builder's stages store
@@ -417,7 +433,7 @@ fn build_every() -> &'static std::sync::atomic::AtomicU64 {
 
 #[cfg(windows)]
 fn parse_every(v: &str) -> u64 {
-    v.trim().parse::<u64>().unwrap_or(1).clamp(1, 8)
+    v.trim().parse::<u64>().unwrap_or(1).clamp(1, 32)
 }
 
 /// Changes [`build_every`] in this run (the F1 menu; empty: every 2nd frame,
@@ -429,6 +445,98 @@ pub(crate) fn set_build_every(spec: &str) {
     tracing::info!(every = n, "the ray-tracing structure builder's rate changed from the F1 menu");
 }
 
+/// `VICTORY_BVH_TRACE=1` (diagnostics, off): a line for every dispatch of the
+/// structure builder in three frames of every 240 (at most 4000 lines): the
+/// frame, its place in the frame, the program, the groups and whether it ran.
+/// What a frame's builder work is made of (which stages build the top level).
+#[cfg(windows)]
+pub(crate) fn trace_builder(this: This, kind: &str, groups: [u32; 3], list: usize, ran: bool) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_BVH_TRACE").is_some_and(|v| v == "1")) {
+        return;
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LINES: AtomicU64 = AtomicU64::new(0);
+    static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    static INDEX: AtomicU64 = AtomicU64::new(0);
+    let frame = crate::frame::current();
+    if frame % 240 >= 3 || LINES.fetch_add(1, Ordering::Relaxed) >= 4000 {
+        return;
+    }
+    if FRAME.swap(frame, Ordering::Relaxed) != frame {
+        INDEX.store(0, Ordering::Relaxed);
+    }
+    let index = INDEX.fetch_add(1, Ordering::Relaxed);
+    let name = host_pipeline(this).map_or("(not made)", |p| p.name.as_str());
+    tracing::info!(
+        "bvh trace frame={frame} index={index} kind={kind} groups={}x{}x{} list={list:#x} ran={ran} name={name} thread={:?}",
+        groups[0], groups[1], groups[2], std::thread::current().id()
+    );
+}
+
+/// `VICTORY_BVH_TLAS_EVERY_FRAME=1` (off until measured): with the builder
+/// left out of some frames, a top-level build ([`top_level_segment`])
+/// still runs in every frame: the instances' places are the frame's own, and
+/// only each object's own triangles are as old as its last bottom-level
+/// build (the walkers met a stale top level: a crosshatch on close walls and
+/// black patches on a car just moved, with the builder every 4th/8th frame).
+#[cfg(windows)]
+fn top_level_every_frame() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_BVH_TLAS_EVERY_FRAME").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("the top-level ray-tracing structure is built every frame; the bottom levels keep VICTORY_BVH_BUILD_EVERY (VICTORY_BVH_TLAS_EVERY_FRAME)");
+        }
+        on
+    })
+}
+
+/// Whether a dispatch of builder pipeline `this` belongs to a top-level
+/// build. The title records the builder's work into lists of its own (on
+/// job threads, through `XboxBvhBuilder::...Batched2X`, which returns in µs)
+/// and plays them into ours later on its render thread, so the mark is told
+/// from the stream instead (runs bt1/bl2, every frame alike): one
+/// bottom-level call for what moved, beginning with `b0fc38d3`, then one
+/// top-level call (5 structures), whose first stage is `f94e5d8b` and which
+/// runs to the frame's end. `3cea4534`, a one-group stage, opens the second
+/// half of both: it is the top level's unless the dispatch before it was
+/// `5279ae36` (where it sits in a bottom-level build). The programs are the
+/// title's own (build 1.0.2.1); unknown ones keep the slower rate.
+#[cfg(windows)]
+fn top_level_segment(this: This) -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static TOP_FROM: AtomicU64 = AtomicU64::new(u64::MAX);
+    static AFTER_SORTS: AtomicBool = AtomicBool::new(false);
+    let Some(name) = host_pipeline(this).map(|p| p.name.clone()) else {
+        return false;
+    };
+    let frame = crate::frame::current();
+    let after_sorts = AFTER_SORTS.swap(name.contains("5279ae36796c31fc"), Ordering::Relaxed);
+    if name.contains("f94e5d8bf4e1cf05") {
+        TOP_FROM.store(frame, Ordering::Relaxed);
+        return true;
+    }
+    if name.contains("b0fc38d36f25b863") {
+        TOP_FROM.store(u64::MAX, Ordering::Relaxed);
+        return false;
+    }
+    if name.contains("3cea4534bbc15632") {
+        return !after_sorts;
+    }
+    TOP_FROM.load(Ordering::Relaxed) == frame
+}
+
+/// At a dispatch of builder pipeline `this`: whether it runs ([`builder_runs`],
+/// and with `VICTORY_BVH_TLAS_EVERY_FRAME=1` a top-level stage in every
+/// frame). Called once a dispatch: it follows the stream.
+#[cfg(windows)]
+pub(crate) fn builder_runs_at(this: This) -> bool {
+    let top = top_level_every_frame() && top_level_segment(this);
+    builder_runs_with(top)
+}
+
+/// Whether the builder runs in this frame ([`build_every`]).
 #[cfg(windows)]
 fn build_this_frame() -> bool {
     let every = build_every().load(std::sync::atomic::Ordering::Relaxed).max(1);
@@ -439,6 +547,11 @@ fn build_this_frame() -> bool {
 /// [`Builder`]).
 #[cfg(windows)]
 pub(crate) fn builder_runs() -> bool {
+    builder_runs_with(false)
+}
+
+#[cfg(windows)]
+fn builder_runs_with(top_level: bool) -> bool {
     if !builder_allowed() {
         return false;
     }
@@ -447,7 +560,7 @@ pub(crate) fn builder_runs() -> bool {
         return false;
     }
     if b.whole {
-        return build_this_frame();
+        return build_this_frame() || top_level;
     }
     let missing: Vec<String> = b.pipelines.iter().filter(|p| !make::now(p)).map(|p| make::hashes(p)).collect();
     if !missing.is_empty() {

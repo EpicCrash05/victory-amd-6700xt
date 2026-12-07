@@ -3564,6 +3564,19 @@ impl HostHeap {
         {
             return Some(view);
         }
+        // The window of title memory a buffer or constant view's slot is
+        // made from, found or made before the slot's lock: making one creates
+        // host buffers, and under the lock every other thread mirroring the
+        // slot waited for it (after DEATHGUYJ/NVictory 3bed3f90: 71 % of the
+        // lock's time, +10.3 % fps downtown; `VICTORY_WINDOW_FIRST=1`, off here).
+        if tag == VIEW_TAG
+            && window_first()
+            && self.made.get(index) != Some(key)
+            && let Some(view) = view_at(i, generation)
+            && let Some((address, len)) = window_ask(&view)
+        {
+            let _ = crate::shadow::find(address, len);
+        }
         let held = self.made.lock(index);
         let shown = self.made.get(index).unwrap_or(0);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
@@ -3961,6 +3974,23 @@ fn write_view_address(data: usize, index: u32, view: Option<&View>) {
     unsafe {
         at.add(2 * index as usize).write_volatile(address as u32);
         at.add(2 * index as usize + 1).write_volatile((address >> 32) as u32);
+    }
+}
+
+/// Whether a buffer view's window is found before its slot's lock is taken
+/// (`VICTORY_WINDOW_FIRST=1`; off: under it, as before).
+fn window_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOW_FIRST").is_some_and(|v| v == "1"))
+}
+
+/// The title memory [`make_twinned`] asks `crate::shadow::find` for when it
+/// makes a slot of `view`: a constant view's range, a buffer view's whole
+/// buffer ([`buffer_extent`]); `None` for textures and samplers.
+fn window_ask(view: &View) -> Option<(u64, u64)> {
+    match view {
+        &View::Constant(address, size) => Some((address, u64::from(size))),
+        _ => buffer_extent(view).filter(|&(_, len)| len != 0),
     }
 }
 
