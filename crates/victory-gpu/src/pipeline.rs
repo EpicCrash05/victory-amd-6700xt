@@ -433,7 +433,7 @@ fn build_every() -> &'static std::sync::atomic::AtomicU64 {
 
 #[cfg(windows)]
 fn parse_every(v: &str) -> u64 {
-    v.trim().parse::<u64>().unwrap_or(1).clamp(1, 32)
+    v.trim().parse::<u64>().unwrap_or(1).clamp(1, 64)
 }
 
 /// Changes [`build_every`] in this run (the F1 menu; empty: every 2nd frame,
@@ -533,7 +533,26 @@ fn top_level_segment(this: This) -> bool {
 #[cfg(windows)]
 pub(crate) fn builder_runs_at(this: This) -> bool {
     let top = top_level_every_frame() && top_level_segment(this);
-    builder_runs_with(top)
+    let prep = keep_prep() && host_pipeline(this).is_some_and(|p| p.name.contains("b0fc38d36f25b863"));
+    builder_runs_with(top || prep)
+}
+
+/// `VICTORY_BVH_KEEP_PREP=1` (on in `play-amd.ps1` with ray tracing): the
+/// title's `b0fc38d3` dispatches run in every frame, left out or not. They
+/// come in about one frame in three, each with arguments of its own, and
+/// take in newly streamed structures; left out, they are never sent again
+/// (a screen-door grid where new things stream in). Only that one stage
+/// runs: the per-frame stages after it keep the builder's rate.
+#[cfg(windows)]
+fn keep_prep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_BVH_KEEP_PREP").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("the builder's b0fc38d3 stage runs in every frame (VICTORY_BVH_KEEP_PREP)");
+        }
+        on
+    })
 }
 
 /// Whether the builder runs in this frame ([`build_every`]).

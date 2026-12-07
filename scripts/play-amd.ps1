@@ -112,8 +112,13 @@ if (-not $NoRayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 # downtown, minutes 4-7, 3 interleaved runs each): every 16th 22.46 fps, every 16th + top level every frame 21.93,
 # every 8th + top level 20.03. The top level every frame takes away the crosshatch over plazas and water seen with
 # the builder every Nth frame (recordings vt8b/vt8c) for ~2%. VICTORY_BVH_TLAS_EVERY_FRAME=0 leaves it out.
+# Then every 32nd with the title's b0fc38d3 stage (it takes in newly streamed structures, about one frame in
+# three, never sent again) run in every frame (2026-12-07, Series S, downtown, minutes 4-7, 3 interleaved runs
+# each, all stable): every 16th 22.78 fps, every 32nd + VICTORY_BVH_KEEP_PREP=1 23.76, lows 12.3 fps against
+# 5.4-8.5. Without KEEP_PREP every 32nd left a screen-door grid where new things stream in (recording vqe: 4
+# of 13 sampled times; vkp with it: 1). Every 64th gained nothing more (23.65 against 23.51).
 if (-not $NoRayTracing) {
-    $settings.VICTORY_BVH_BUILD_EVERY = '16'; $settings.VICTORY_BVH_TLAS_EVERY_FRAME = '1'
+    $settings.VICTORY_BVH_BUILD_EVERY = '32'; $settings.VICTORY_BVH_TLAS_EVERY_FRAME = '1'; $settings.VICTORY_BVH_KEEP_PREP = '1'
 }
 # Series S with ray tracing: the settings every winning run above had (the RT mix, 2026-12-06): DirectStorage
 # workers below normal priority, 2 shadow cascades, low volumetrics, no extra shadows or grass shadows, the window

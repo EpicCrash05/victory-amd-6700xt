@@ -195,6 +195,29 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-07 (last updated 14:59 US Eastern)
+
+- **Ray tracing on Series S: about 22.8 to about 23.8 fps on the downtown route, and far fewer hitches.** The
+  title's ray-tracing structures are now rebuilt every 32nd frame instead of every 16th. One stage of the
+  title's structure builder (`b0fc38d3`, which takes in newly streamed structures about one frame in three and
+  never sends them again) now runs in every frame, so new things no longer show a screen-door grid
+  (`VICTORY_BVH_KEEP_PREP=1`). Seven-minute runs on the benchmark route, minutes 4 to 7, three per setup,
+  interleaved, no crashes in 15 runs of the new default:
+
+  | Setting | fps | lowest fps | longest frame |
+  |---|---|---|---|
+  | every 16th (the old default) | 22.78 | 5.4 to 8.5 | 308 to 632 ms |
+  | every 32nd + KEEP_PREP (now the default) | 23.76 | 12.3 | 214 to 250 ms |
+  | every 64th + KEEP_PREP | 23.65 | | |
+
+  In a recording, the grid showed at 1 of 13 sampled moments, against 4 of 13 without KEEP_PREP. The F1
+  menu's and the launcher's RT STRUCTURE UPDATES setting now offers every 32nd, 16th, 8th, 2nd or every frame
+  (`VICTORY_BVH_BUILD_EVERY`, now up to 64).
+- Tried and left off: the ray-search switches (`VICTORY_BVH_PAGE`, `HALF`, `FAST`) were 5% slower on the new
+  default, and one of their runs lost the graphics device. Building the many-batch frames in full
+  (`VICTORY_BVH_BURST=0`) was 22% slower.
+- Playing still runs with all logging off.
+
 ### 2026-12-06, evening (last updated 22:57 US Eastern)
 
 - **Ray tracing on Series S: about 17.5 to about 22 fps on the downtown route, with the picture fixed.** The

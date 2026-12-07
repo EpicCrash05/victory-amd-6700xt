@@ -2159,9 +2159,6 @@ All runs: Series S, relay, RT on, `VICTORY_PIPELINE_WAIT_MS=30`, the same start 
   noise: minutes 4-7 land on scenes of about 6,000 or about 11,000 draws a frame from run to run. The picture
   fix holds; the speed is not proven. Left on by default at the user's choice; needs a steadier measure
   (same frames, card time per draw count) before any speed claim.
-
-- Made the default with ray tracing (`play-amd.ps1`), with an RT BARRIER SKIP line (On / Off) in
-  `scripts\graphics-settings.txt` for F1 and both launchers.
 - Fork pass: 48 remotes, none gone; ZMD-RV added (49; one squashed import, nothing to pick).
   Research (upload heaps / ReBAR): GPUOpen's write-pattern guidance only, nothing to port.
 
@@ -2331,14 +2328,6 @@ Looked at and not taken:
 - Recording vk1 (rechecks-last on, unmeasured): 14.2 shown fps, no gap over 500 ms, 16 over 200 ms; dark share
   mean 0.7%. Worst frame at 122 s is the shaded side of a glass tower beside the route car, rendered (no holes);
   the 0.70 frame is the game closing. Water fix not on screen on this route.
-
-### 2026-12-06 09:50 ET: the texture upload pass at 10 ms (VICTORY_TEXTURE_STAGE_MS=10), made the default
-
-- Downtown route, Series S with ray tracing, 7-minute runs, minutes 4-7, A-B-B-A: sa1 15.79, sb1 17.12,
-  sb2 15.66, sa2 15.54 -> 15.67 without, 16.39 with. Textures due 8,540 -> 1,245, uploads about +11%; the
-  oldest due stays at about 900-1,300 frames whatever the pass time.
-- Serving rechecks after fresh slots (ka1 16.56, kb1 15.14, kb2 14.62, ka2 16.53): worse, textures due
-  about 9,760; not ported here. SSE4a/write-site ports (ca/cb): 15.42 vs 15.36, no change; not ported.
 
 ### 2026-12-06 09:47 ET: fork pass, window-first ported (built, not run), research list moved
 - Ported DEATHGUYJ/NVictory 3bed3f90 by hand: a buffer/constant view's window of title memory (shadow::find,
@@ -2597,3 +2586,261 @@ Looked at and not taken:
 - Push repo: ported `VICTORY_ROOM_IN_BLOCKS` (resource.rs), built, tests pass (gpu 470, xmem 17, loader 72;
   `a_fault_in_a_guarded_call_is_caught` fails before and after: the guard needs the game's handler).
   Running pc1: the push repo's build with only the route set, to check its defaults.
+- pc1 (push repo build, only `VICTORY_BENCH_ROUTE=downtown`, its defaults otherwise): stable 7 min, 21.54 fps
+  minutes 4-7 (tb mean 21.93); log shows every=16, the top-level switch and ROOM_IN_BLOCKS on.
+- Pushed 6813602 to victory-amd-6700xt (README entry 22:57 ET). Next: further optimization (DEATHGUYJ's
+  sweep reaper port, the per-ray directory-page cache in the lowered intersect).
+
+## 2026-12-06 23:00 ET: further optimization, the sweep's host-texture look off the submitting thread
+
+- tb3's log: the once-a-second sweep spends 12-14 ms on the submitting thread, nearly all of it in the
+  host-texture look (`resource::let_go_idle`). `VICTORY_SWEEP_ASIDE=1` (host.rs, off until measured) runs that
+  look on `victory-sweep-aside`, one at a time (after DEATHGUYJ/NVictory, +1.4% there). Built.
+- Running: wa (current defaults) vs wb (+ SWEEP_ASIDE), wa0 warm-up, wa1 wb1 wb2 wa2 wa3 wb3.
+- Result (minutes 4-7): wa 19.05 23.99 21.48 -> 21.51; wb 21.81 21.53 21.49 -> 21.61. No crashes in 7 runs.
+  fps flat (+0.5%, inside the spread; wb's runs much closer together). The sweep on the submitting thread:
+  13-17 ms a second -> 0.2-0.5 ms (host textures 0.0), so one frame a second loses its 13-17 ms hitch.
+  Left off by default: no fps gain shown and the picture not yet checked (textures let go from another thread).
+  Next: an unmeasured recording with it on, then decide; and the per-ray directory-page cache.
+
+## 2026-12-07 00:30 ET: pass
+
+- Forks: zeex64/ReVIctory fixed a GPU hang (0x887A0006: main CBV slot written on in-place commit, THIN_SPLIT
+  guarded against compute/HWRT) and added a live RT toggle with DXR 1.1 auto-standby; DEATHGUYJ: the title's
+  write-combined heap committed as used (from larp), the route flies the player on foot after a vehicle fault.
+  Tommie Hansen 17 more shader-proof commits. Added Micuks/BaysideVI (103 remotes): `VICTORY_RT_FIREFLY`, a
+  pre-upscaler HDR firefly suppressor (for the RT specks; needs their `ambient` module).
+- Research list rewritten (cron 99da9c8a): (a) directory read, (b) bottom-level cost, (c) fewer rays,
+  (d) HW RT, (e) picture incl. fireflies, (f) frame pacing / 1% lows.
+- (a): the published answer is latency hiding (treelet prefetch, short-stack prefetch; arXiv 2605.16253,
+  UBC MICRO 2023). This tree already has the cheap forms: `VICTORY_BVH_PAGE` (kept page), `_HALF`, `_FAST`,
+  measured one run each in runs 137-150 (before the route, builder every frame) and called noisy. Now that the
+  builder runs every 16th, traversal is a larger share: series tr/ra next (PAGE+HALF+FAST together vs defaults).
+- Running: vsa, a recording with `VICTORY_SWEEP_ASIDE=1` (picture check of textures let go off-thread).
+- vsa (recorded, defaults + `VICTORY_SWEEP_ASIDE=1`, 5 min): no crash; textures present in every frame looked at
+  (marina, highway, plaza; recordings\cmp\sa-vs-t8c-*.png), no black or missing surfaces. Darkest frames: a hard
+  black slope shadow at 132 s, and at 311 s (the route's drop, camera under the car) a fine grid over the car body
+  and the wall behind: the known self-shadow on a car just moved, not texture loss. Sweep-aside stays a candidate
+  default (hitch gone, fps flat, picture unchanged in what was looked at).
+- Running: walk series tr/ra (BVH_PAGE+HALF+FAST vs defaults), tr0 warm-up fills the shader cache.
+
+## 2026-12-07 01:40 ET: walk series (BVH_PAGE + BVH_HALF + BVH_FAST vs defaults), minutes 4-7
+
+| arm | runs | mean |
+|---|---|---|
+| ra: defaults (every 16th + top level + mix + room pair) | 22.29 19.89 21.74 | 21.31 |
+| tr: + `VICTORY_BVH_PAGE=1` `_HALF=1` `_FAST=1` | 23.54 23.19 21.47 | **22.73** (+6.7%) |
+
+- No crashes in 7 runs. The three node-read switches that each showed nothing alone in runs 137-150 (builder
+  every frame, single runs) gain together now that traversal is a larger share. ra2 is low, so confirming:
+  walk2 series ts (tr + SWEEP_ASIDE) / tw (tr) / rb (defaults), 3 each, interleaved. Picture check after.
+
+### 2026-12-07 02:52 ET: walk2 confirmation, fork pass, every-32nd series started
+
+- walk2 (minutes 4-7, interleaved): rb defaults 22.01 18.57 22.21 -> 20.93; tw (PAGE+HALF+FAST) 20.58 21.54
+  19.99 -> 20.70; ts (tw + SWEEP_ASIDE) 17.50 20.92 19.99 -> 19.47. The +6.7% did not hold: over both series,
+  six runs each, defaults 21.12 vs tw 21.72 (+2.8%, inside the run-to-run spread). SWEEP_ASIDE lower both
+  times with the switches; stays off. rb2's "unhandled exception" is the caught startup one at the FSR 4
+  pipeline loads; the run was stable.
+- Fork pass: DEATHGUYJ turned their 20 s zero-reclaim pass off (it held the address-space lock while the
+  submitting thread's GetWriteWatch/VirtualQuery waited 12-75 ms; 1% low 7.0 -> 9.2) -- we have no such pass.
+  artslay: opt-in spin before short title waits (VICTORY_WAIT_SPIN_US), an 80 us spin window in
+  wait_view_makers, heap free-span scan; none measured, noted as frame-pacing candidates. No new forks.
+- Research (b): refit after skinning is the usual cheap answer for moving bottom levels, with a full
+  rebuild now and then as refit quality decays; our builder is the title's own, so the lever we have is the
+  rate. Series b32 started: qb (every 16th) / qe (every 32nd) / qw (every 32nd + PAGE/HALF/FAST), 3 each,
+  all with the top level every frame.
+
+### 2026-12-07 04:01 ET: every-32nd series result
+
+- qb (every 16th, the default) 23.47 21.91 20.43 -> 21.94; qe (every 32nd) 23.15 22.26 22.11 -> 22.51 (+2.6%);
+  qw (every 32nd + PAGE/HALF/FAST) 23.14 23.26 21.60 -> 22.67 (+3.3%). 9 of 9 stable, no crashes. Gains are
+  inside the spread again; every 32nd is tighter run to run. Picture at every 32nd not yet recorded (moving
+  things' shadows and reflections refresh half as often); default stays every 16th until a recording is checked.
+
+### 2026-12-07 04:52 ET: fork pass, present pacing ported (VICTORY_PRESENT_PACE=1, off), pace series started
+
+- Fork pass: Tim-van-Oudheusden 0627ba6977 "stabilize frame pacing" (RX 7900 XT, downtown, RT 1440p: avg
+  30.1 -> 34.3, 1% low 13.3 -> 21.0). Mostly RADV/vkd3d patches (Linux); the Windows-side piece is present
+  pacing: before each Present, wait until the previous present's copy has landed, so the submitting thread
+  stops sending two frames back to back and then stalling two frames on the next fence. Ported to host.rs
+  behind VICTORY_PRESENT_PACE=1 (off by default; their default is on), built. Their KEEP_HOST_BUFFERS,
+  LATE_MOST, TEXTURE_PREWARM_MB are not in our tree. tommiehansen: masked PSO compile on a worker, root
+  table scan bypasses (CI work, unmeasured). artslay: descriptor mirror batching, split heap pool locks,
+  bounded best-fit for placed heaps (unmeasured).
+- Watch list: added lerd2805_VIctory-xmem-gtt (keeps the PC's shared GPU memory under the driver's budget,
+  AMD). Checked and skipped: Awakelol/vivid-board (a work board, no code), theantipopau/palmetto (launcher).
+  104 remotes.
+- Research (c): half-resolution / checkerboard tracing with reconstruction is the usual lever, and the
+  denoiser is often the largest share; no public RDNA2 per-pass figures, so per-pass cost has to come from
+  our own timestamps of the title's RT dispatches.
+- Series pace: pb (defaults) / pp (+ VICTORY_PRESENT_PACE=1), 3 each, interleaved.
+
+### 2026-12-07 05:38 ET: present pacing result: loses, stays off
+
+- pb (defaults) 20.15 20.05 21.65 -> 20.62; pp (VICTORY_PRESENT_PACE=1) 16.45 22.31 20.07 -> 19.61. 6 of 6
+  stable. Lows worse with it (Afterburner lowest fps 6.2 / 7.6 / 7.5 vs 8.0 / 10.1 / 8.3; longest frame
+  314-385 ms vs 224-257 ms). Holding the present for the last copy costs us the overlap the relay gives;
+  their gain came with RADV submit changes we don't have. Off; switch kept for later mixes.
+
+### 2026-12-07 05:48 ET: every-32nd picture check (vqe, unmeasured, recorded)
+
+- Recording vqe (every 32nd + top level every frame, defaults otherwise): stable 7 minutes, no crash. Worst
+  "dark" frames are the in-car view at 340 s (normal) and the end-of-run black. Side by side with vsa (every
+  16th + top level, same route times 200 s / 280 s): vqe shows a screen-door grid over the band where the
+  camera's turn brings new geometry in (right edge, towers and road), vsa is clean there. Automatic grid
+  energy at the right edge vs the middle, every 10 s from 60-320 s: vsa 0.85, v16 0.88, vt8c 0.95,
+  vqe 1.01 (mean; medians alike), so the grid comes in bursts. Every 32nd brings back part of the
+  crosshatch the top level fixed: bottom levels of things just streamed in stay stale too long.
+- The default stays every 16th. A fix to try: build bottom levels on the first frames they exist, whatever
+  the rate (new structures not yet built), then every 32nd for the rest.
+
+### 2026-12-07 06:54 ET: fork pass, VICTORY_BVH_BURST ported (off), recording vqb running, research list renewed
+
+- Fork pass: DEATHGUYJ daf7f77f67 (+6% Series X downtown, 12 GB card): windows past the 2 GB BAR allowance
+  that would get a card side plus a PC side go into card memory the CPU maps. Not ported: our defaults give
+  windows no card side (VICTORY_CARD_WINDOWS_MB=0) and BAR windows (VICTORY_WINDOWS_BAR_MB) gained nothing
+  in runs 117, 160, wb1, mx2. lerd2805: Linux GTT pressure. borntofrag: ambient depth-plane picture fixes
+  (no fps). Six new candidates checked, none added (mirrors, launchers, a mod loader).
+- Research (d): no public figures for DXR 1.1 inline queries vs a compute walker on a 6700 XT; only general
+  RDNA2 notes (traversal on shader cores, BVH build accelerated). Nothing to act on.
+- VICTORY_BVH_BURST=<k> (pipeline.rs, off): with the builder left out of a frame, the title's bottom-level
+  batches from the k-th on run all the same. Trace bl2: every batch opens with b0fc38d3 (512 groups), and
+  a frame sends 1 to 11 of them; the many-batch frames are taken to be new things streaming in, whose bottom
+  levels otherwise wait for the next built frame (the every-32nd edge grid). Built; recording vqb (every
+  32nd + BURST=2) running to check the edge grid before any fps series.
+- Research list renewed (cron 912bec59): (a) is now telling new-geometry batches from moving ones.
+
+### 2026-12-07 07:02 ET: VICTORY_BVH_BURST=2 at every 32nd (vqb, recorded): no fix, stays off
+
+- The edge grid is still there with the late batches built (right-edge crops at 200 s / 280 s alike), and
+  the edge-grid measure is higher, not lower: median / mean / max vsa 0.87 / 0.85 / 1.65, vqe 0.88 / 1.01 /
+  2.04, vqb 1.08 / 1.10 / 2.64. The run was slower too (scan fps 10-23, against 16-27 in vqe) and showed the
+  black car self-shadow at 157 s. So the grid is not the bottom levels of late batches; the next guesses
+  are bottom levels the title builds once (static things streamed in during a left-out frame, never
+  rebuilt) or the denoiser's history at the screen edge with stale hits. Off; every 16th stays the default.
+
+### 2026-12-07 13:53 ET: fork pass, research (e) on the edge grid; no runs (game being played)
+
+- Fork pass (437 new commits, 393 of them Tommie Hansen's DR/HWRT bookkeeping on a tree too far from ours to
+  apply). borntofrag 001df34bd5 VICTORY_SKIP_EMPTY_LISTS (title lists with no work and no barrier left out
+  of ExecuteCommandLists): neutral at their car park (61.0 -> 61.5); a candidate for a later series here,
+  since our frames are bound by the card's ray work rather than submission. artslay: AMD adapter caching,
+  DRED breadcrumbs, compiler crash guard (stability, no fps). Tim-van-Oudheusden: a RADV fix (Linux only).
+  Seven new candidates checked, none added (mirrors, launchers, a Linux first import, no recent own work).
+- Research (e): published denoisers keep about 95% of history per frame and only drop it where reprojected
+  depth disagrees. A stale bottom level at the screen edge gives wrong hits on pixels whose depth still
+  matches, so the bad samples are kept and fade over about 20 frames; with builds every 32nd frame they
+  never fully fade before the next stale stretch, which fits the burst pattern in the measure. So the fix
+  is still on the build side: build a bottom level on the first frame its target address appears, then
+  follow the rate. Next step when the game is closed: a trace of batch target addresses (new vs seen)
+  in an every-32nd run, then that switch.
+
+### 2026-12-07 14:10 ET: trace of the bottom-level batches (tg1, VICTORY_BVH_TARGETS=1), BURST=0 series started
+
+- New switch VICTORY_BVH_TARGETS=1 (draw.rs, diagnostics, off): a line for each `b0fc38d3` dispatch with its
+  roots. tg1 (every 32nd + top level every frame, 7 min, stable): 6,427 batches over frames 951-8641, but in
+  only 2,808 of 7,690 frames; 1 batch in 1,565 of those, up to 33. Every batch has roots of its own (6,413
+  distinct of 6,427: two fresh argument views and constants [4000, a, b, n]), so they are one-off work, not
+  the per-frame rebuild of moving things. The per-frame work is other stages (3b90165a, c42a3195, 5062bc7a
+  with up to 12k groups, 5279ae36), present in frames with no b0fc38d3 at all (bl2 frame 1681).
+- So b0fc38d3 marks frames that bring new structures. Left out, the title never sends them again; 6,161 of
+  6,427 were left out at every 32nd. And 4,037 of them were batch 0 or 1, which BURST=2 skipped: why vqb kept
+  the grid.
+- Series started: every 32nd + VICTORY_BVH_BURST=0 (the whole bottom-level segment runs in any frame that
+  brings a batch) against every 16th, A-B-B-A-A-B, 3 runs each.
+
+### 2026-12-07 14:56 ET: every 32nd + VICTORY_BVH_BURST=0 series: a loss, stays off
+
+- Downtown, Series S with ray tracing, 7-minute runs, minutes 4-7, all stable: every 16th (default) za1
+  20.21, za2 24.39, za3 23.20 -> 22.60; every 32nd + BURST=0 zb1 18.07, zb2 18.69, zb3 16.31 -> 17.69 (-22%,
+  about the cost of building every frame). The whole bottom-level segment in a third of the frames costs
+  more than every 16th saves. No recording taken (fps lost first).
+- Follows from tg1: even every 16th leaves out most one-off b0fc38d3 batches, so new things keep whatever
+  their structures held. A cheaper fix to try: in a frame with batches, run only each batch's own stages
+  (b0fc38d3 and the 512-group c42a3195 that pairs with it, 3 and 3 in bl2 frame 1920), not the per-frame
+  rebuild of moving things (5062bc7a, up to 12k groups); that needs the stage order checked first.
+
+### 2026-12-07 15:54 ET: fork pass, research list renewed, VICTORY_BVH_KEEP_PREP built, recording vkp running
+
+- Fork pass: 568 new commits, 550 Tommie Hansen bookkeeping; none on ray tracing. zeex64 29665359 keeps other
+  descriptors 500 ms by default (descriptors, not RT); Tim-van-Oudheusden b6bfb707 guards unready descriptor
+  binds (picture/stability); artslay launcher work. One candidate (Project-Whiplash/whiplash): no crates, not
+  added.
+- Research (a): no public write-up of a batched multi-structure builder with a shared prepare pass; general
+  notes only (concurrent builds need their own scratch; batching helps many small structures).
+- Stage order from bl2: frames with and without `b0fc38d3` run the same per-frame stages (3b90165a,
+  c42a3195 x3 at 512 groups, 5062bc7a, 5279ae36, ...); the only extra in a batch frame is b0fc38d3 itself.
+  So the 512-group c42a3195 is not its pair.
+- VICTORY_BVH_KEEP_PREP=1 (pipeline.rs, off): b0fc38d3 runs in every frame, the rest keeps the builder's
+  rate, on the guess that it queues new structures for the next built frame. Cost is at most one 512-group
+  dispatch in a third of frames. Recording vkp (every 32nd + KEEP_PREP) running for the edge-grid measure.
+- Research list renewed (cron 86136260): (a) is now building only the new structures, (e) adds what a
+  never-built bottom level holds.
+
+### 2026-12-07 16:03 ET: recording vkp (every 32nd + VICTORY_BVH_KEEP_PREP=1): the edge grid mostly gone; series started
+
+- Right-edge contact sheets every 20 s from 70-310 s (x 1290-1440): vqe (every 32nd) shows the screen-door
+  strip at 4 of 13 times (210, 230, 250, 270 s); vkp at 1 (170 s). The edge-grid energy measure does not
+  separate them (vsa 0.83, vqe 0.93, vkp 0.95 mean, from 60-320 s): it rises with fine detail near the edge
+  (vkp's highs were a marina), so the sheets are the check for now. (The scan's measure script had a uint8
+  overflow when re-written today; fixed, values above.)
+- Series started: every 32nd + KEEP_PREP against every 16th, A-B-B-A-A-B, 3 runs each (ka/kb).
+
+### 2026-12-07 16:50 ET: every 32nd + VICTORY_BVH_KEEP_PREP=1 series: +4.3% with better lows; every 64th next
+
+- Downtown, Series S with ray tracing, 7-minute runs, minutes 4-7, all six stable: every 16th (default) ka1
+  22.76, ka2 22.76, ka3 22.82 -> 22.78; every 32nd + KEEP_PREP kb1 24.66, kb2 22.90, kb3 23.72 -> 23.76
+  (+4.3%). Lows (Afterburner, whole run): every 16th 8.5 / 5.4 fps lowest, longest frame 308 / 632 ms;
+  KEEP_PREP 12.3 / 12.3 fps, 214 / 250 ms.
+- Picture (vkp): the edge grid at 1 of 13 sampled times against 4 at plain every 32nd.
+- VICTORY_BVH_BUILD_EVERY now goes up to 64 (was 32). Series started: every 32nd vs every 64th, both with
+  KEEP_PREP (ha/hb). The play default changes after it, to the better of the two.
+
+### 2026-12-07 17:36 ET: every 32nd vs every 64th (both with KEEP_PREP): no gain; every 32nd + KEEP_PREP made the play default
+
+- All six stable, minutes 4-7: every 32nd ha1 23.22, ha2 23.73, ha3 23.58 -> 23.51; every 64th hb1 23.76,
+  hb2 23.46, hb3 23.74 -> 23.65 (+0.6%, noise). The builder's per-frame cost is mostly gone by every 32nd.
+- `scripts\play-amd.ps1` with ray tracing now sets VICTORY_BVH_BUILD_EVERY=32, VICTORY_BVH_TLAS_EVERY_FRAME=1 and
+  VICTORY_BVH_KEEP_PREP=1 (was every 16th): 23.76 against 22.78 fps in the ka/kb series, lows 12.3 against
+  5.4-8.5 fps. Not pushed (pushing needs a yes).
+
+### 2026-12-07 17:54 ET: fork pass, research list renewed, PAGE/HALF/FAST series on the new default started
+
+- Fork pass: 465 new commits (419 Tommie Hansen bookkeeping and perf: on depth ownership/allocations, far from
+  our tree); artslay an F10 in-game settings menu and launcher controls; TrademarkPoIicy multiplayer; nothing on
+  ray tracing. Two candidates (Brayx1/victory-bogdy, Samy-Sunline/Sunline): launchers/docs, not added.
+- Research (b): RADV's RDNA2 tracer keeps a 16-entry stack in LDS and restarts from the root when it runs out
+  (under 1% of iterations backtrack); fp16 inner nodes planned. No published numbers on prefetching children.
+- Research list renewed (cron 8ba9d5a7): with the builder rare, (a) is now timing where the frame goes;
+  (c) the residual picture at every 32nd.
+- Series started: the new default (every 32nd + top level every frame + KEEP_PREP) against the same plus
+  VICTORY_BVH_PAGE/HALF/FAST, A-B-B-A-A-B (na/nb): with the builder rare, traversal is a bigger share.
+
+### 2026-12-07 18:37 ET: PAGE/HALF/FAST on the new default (na/nb): lower, and one device removal; stay off
+
+- Minutes 4-7: new default na1 24.24, na2 23.09, na3 23.16 -> 23.50; + VICTORY_BVH_PAGE/HALF/FAST nb1 23.41,
+  nb2 21.27 (the 3 minutes before it ended), nb3 22.29 -> 22.32 (-5%).
+- nb2 ended at 255 s past Enter with the device suspended (0x887A0005, first seen as "no read-back buffer"
+  at 18:14:10); breadcrumbs were on but nothing named the stage. No device removal in the other five runs or
+  in the ka/kb/ha/hb series (12 runs) of the new default. Earlier walk2 runs with the three on had none, so
+  it may be chance, but with a loss as well they stay off.
+
+### 2026-12-07 14:57 ET: fork pass, empty title lists left out (VICTORY_SKIP_EMPTY_LISTS=1, built, series es running)
+
+- Fork pass: no repo gone, no new fork to add (the 2-day search found only remotes already watched, a
+  launcher with no victory-gpu, and our own push repo). Worth a look later: Tim-van-Oudheusden d50eae9d
+  (blank texture uploads deferred while DirectStorage reads to them are queued, zero sharper mips clamped:
+  1% low 20.7 -> 21.9 on their downtown RT run, black flashes on signs and road markings gone);
+  ChainedTears VICTORY_ALIAS_CAST (R9G9B9E5 views over R32_UINT without a copy); zeex64 v0.8.0 (descriptor
+  slots unpinned behind a fence, VRAM growth on a graphics change).
+- Ported ReVictory-RDNA3 f4643bdc / borntofrag VICTORY_SKIP_EMPTY_LISTS (+6.5% claimed on a 7900 XTX: about
+  190 lists a frame with nothing for the card, about 6 us each between lists). Our tree's barriers, waits
+  and queries are spread over many files, so the port is safe by construction instead of by listing them:
+  every use of a host list through its Deref marks it as one that must run, and only the draw
+  translation's state setting (pipeline, root arguments, heaps, targets, viewports, blend, stencil, depth
+  bounds, input buffers) goes through a new Rec::quiet that does not. A list is left out only when it was
+  sent ahead, is not our steps' list, is untouched and was never marked; our own lists (execute,
+  execute_own, the present's copy) always run. Count per frame on the frame line. Off by default.
+- Research (a): D3D12 timestamps are bottom-of-pipe and comparable within one list; our host/card_times.rs
+  already brackets lists, so per-pass RT time is a matter of grouping those by the title's shader names.
