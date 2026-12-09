@@ -44,11 +44,16 @@ pub(crate) struct Rec {
     list: ID3D12GraphicsCommandList,
     any: AtomicBool,
     held: Mutex<Held>,
+    /// Since the list was opened: something was recorded through it other
+    /// than state set by the draw translation ([`Rec::quiet`]): a draw,
+    /// dispatch, copy, clear, barrier, query, wait. The list goes to the
+    /// card even when `HostList::untouched` (`host::skip_empty_lists`).
+    ordered: AtomicBool,
 }
 
 impl Rec {
     pub(crate) fn new(list: ID3D12GraphicsCommandList) -> Self {
-        Self { list, any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())) }
+        Self { list, any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())), ordered: AtomicBool::new(false) }
     }
 
     /// Records `barriers` now, or holds them for the next use of the list.
@@ -59,6 +64,7 @@ impl Rec {
         if barriers.is_empty() {
             return;
         }
+        self.must_run();
         if !on() {
             // (What was held while it was on goes first.)
             if self.any.load(Relaxed) {
@@ -121,11 +127,43 @@ impl Rec {
     }
 }
 
+impl Rec {
+    /// Something that orders, counts or works was recorded: the list goes
+    /// to the card even when it looks untouched.
+    pub(crate) fn must_run(&self) {
+        if !self.ordered.load(Relaxed) {
+            self.ordered.store(true, Relaxed);
+        }
+    }
+
+    /// See [`Rec::must_run`].
+    pub(crate) fn ordered(&self) -> bool {
+        self.ordered.load(Relaxed)
+    }
+
+    /// The list was reset: nothing is recorded in it.
+    pub(crate) fn opened(&self) {
+        self.ordered.store(false, Relaxed);
+    }
+
+    /// The list for state alone (pipeline, root arguments, heaps, targets,
+    /// viewports): with what is held recorded first, and not marked as one
+    /// that must run. Anything else goes through `Deref`, which marks it.
+    pub(crate) fn quiet(&self) -> &ID3D12GraphicsCommandList {
+        if self.any.load(Relaxed) {
+            self.flush();
+        }
+        &self.list
+    }
+}
+
 impl std::ops::Deref for Rec {
     type Target = ID3D12GraphicsCommandList;
 
-    /// The list, with what is held recorded first.
+    /// The list, with what is held recorded first. Every use through here
+    /// marks the list as one that must run ([`Rec::must_run`]).
     fn deref(&self) -> &ID3D12GraphicsCommandList {
+        self.must_run();
         if self.any.load(Relaxed) {
             self.flush();
         }

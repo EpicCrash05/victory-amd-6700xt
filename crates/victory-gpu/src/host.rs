@@ -444,6 +444,14 @@ pub(crate) fn fallback_heaps() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_FALLBACK_HEAPS").is_some_and(|v| v == "1"))
 }
 
+/// A sampler heap of one slot bound where the title set none
+/// (`VICTORY_FALLBACK_SAMPLERS`, on unless `0`; `VICTORY_FALLBACK_HEAPS=1`
+/// does it for views too).
+pub(crate) fn fallback_samplers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FALLBACK_SAMPLERS").is_none_or(|v| v != "0"))
+}
+
 pub(crate) fn keep_freed() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_KEEP_FREED").is_none_or(|v| v != "0"))
@@ -623,7 +631,7 @@ fn sweep() {
     let parts = [
         crate::shadow::let_go_idle as fn(),
         crate::texture::let_go_idle,
-        crate::resource::let_go_idle,
+        let_go_idle_textures,
     ];
     let mut at = began.elapsed();
     for (i, part) in parts.iter().enumerate() {
@@ -636,6 +644,52 @@ fn sweep() {
     SWEEP_US[0].fetch_add(1, Ordering::Relaxed);
     SWEEP_US[1].fetch_add(us, Ordering::Relaxed);
     SWEEP_US[2].fetch_max(us, Ordering::Relaxed);
+}
+
+/// The sweep's look for host copies of textures nothing names
+/// ([`crate::resource::let_go_idle`]) on a thread of its own
+/// (`VICTORY_SWEEP_ASIDE=1`; off until measured). On the submitting thread it
+/// took 12-14 ms of every second on the downtown route with RT (tb3,
+/// 2026-12-06). One look at a time; a sweep that finds the last one still
+/// going skips it. What it lets go is what nothing holds and nothing asked for
+/// in its idle time, as for the list translators, which ask for host copies
+/// while it runs today. After DEATHGUYJ/NVictory's `victory-sweep-aside`.
+fn let_go_idle_textures() {
+    use std::sync::atomic::AtomicBool;
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_SWEEP_ASIDE").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("the sweep's host-texture look runs on a thread of its own (VICTORY_SWEEP_ASIDE)");
+        }
+        on
+    }) {
+        crate::resource::let_go_idle();
+        return;
+    }
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    static ASIDE: OnceLock<Option<Mutex<std::sync::mpsc::Sender<()>>>> = OnceLock::new();
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let aside = ASIDE.get_or_init(|| {
+        let (send, asked) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new()
+            .name("victory-sweep-aside".into())
+            .spawn(move || {
+                for () in asked {
+                    crate::resource::let_go_idle();
+                    BUSY.store(false, Ordering::Release);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(send))
+    });
+    let sent = aside.as_ref().is_some_and(|send| send.lock().unwrap_or_else(|e| e.into_inner()).send(()).is_ok());
+    if !sent {
+        crate::resource::let_go_idle();
+        BUSY.store(false, Ordering::Release);
+    }
 }
 
 /// Sweeps since the last frame-rate line, their microseconds, the longest,
@@ -1674,6 +1728,29 @@ fn prelude_front() -> bool {
 
 /// Since the last frame line: preludes put in the front list, preludes kept in a list of their own,
 /// front lists made.
+/// `VICTORY_SKIP_EMPTY_LISTS=1` (off by default): a title list sent ahead is
+/// left out of its submission when nothing was recorded in it but state
+/// (`HostList::untouched`, and nothing through the list but
+/// [`rec::Rec::quiet`]). D3D12 lists inherit no state, so the card runs the
+/// same work without the list's start and end (ReVictory-RDNA3 f4643bdc,
+/// +6.5% on an RX 7900 XTX; borntofrag VIctory-AMD-Linux).
+fn skip_empty_lists() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_SKIP_EMPTY_LISTS").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("VICTORY_SKIP_EMPTY_LISTS=1: title lists with nothing for the card are left out of their submission");
+        }
+        on
+    })
+}
+
+/// Title lists left out of their submission ([`skip_empty_lists`]).
+pub(crate) static EMPTY_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Title lists asked about by [`skip_empty_lists`]: all, untouched, never marked.
+pub(crate) static EMPTY_SEEN: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 pub(crate) static PRELUDES_FRONT: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 struct TwinUse {
@@ -3116,6 +3193,10 @@ struct Deferred {
     /// descriptor heaps): the title may release its objects before it
     /// submits the list.
     kept: Vec<windows::core::IUnknown>,
+    /// Objects kept until the list is reset (`crate::hwrt`'s scratch and
+    /// instance leases): what they give back when dropped is used again only
+    /// after the list's last execution.
+    held: Vec<Box<dyn Send>>,
     /// The pipelines [`HostList::bind_pipeline`] kept, by address.
     bound: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Buffer ranges refreshed since the last title copy (host copy,
@@ -6786,6 +6867,9 @@ impl Host {
     pub(crate) fn execute(&self, runs: &[&HostList]) {
         // Behind what the title's queues were given before it.
         crate::queue::before_sync();
+        // (Lists of ours record copies and barriers straight into the list:
+        // they always run, `skip_empty_lists`.)
+        runs.iter().for_each(|list| list.list.must_run());
         let _ = self.submit(runs, &[], false);
     }
 
@@ -7014,6 +7098,8 @@ impl Host {
     /// it ran and was waited for after all.
     fn execute_own(&self, list: &HostList) -> u64 {
         late_threads();
+        // The present's copy and its barriers: it runs (`skip_empty_lists`).
+        list.list.must_run();
         let Some((submitted, sent)) = self.submit(&[list], &[], true) else {
             return 0;
         };
@@ -7483,6 +7569,20 @@ impl Host {
         let mut front: Vec<(&HostList, PreludePlan)> = Vec::new();
         let front_at = lists.len();
         for (_run, list) in runs.iter().enumerate() {
+            // Asked before the list's steps are run (they record into it):
+            // nothing but state since it was opened (`skip_empty_lists`).
+            let empty = late && skip_empty_lists() && !own.as_ref().is_some_and(|own| std::ptr::eq(own.list(), *list)) && {
+                let untouched = list.untouched();
+                let ordered = list.list.ordered();
+                EMPTY_SEEN[0].fetch_add(1, Ordering::Relaxed);
+                if untouched {
+                    EMPTY_SEEN[1].fetch_add(1, Ordering::Relaxed);
+                }
+                if !ordered {
+                    EMPTY_SEEN[2].fetch_add(1, Ordering::Relaxed);
+                }
+                untouched && !ordered
+            };
             let uploads = list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
             let preludes = stages::sub(stages::PRELUDE);
@@ -7513,6 +7613,12 @@ impl Host {
                 #[cfg(feature = "diagnostics")]
                 marks.push((lists.len(), crate::copystat::Timed::Prelude));
                 lists.push(Some(prelude));
+            }
+            // A title list with nothing for the card stays out
+            // (`skip_empty_lists`); our steps' list always goes.
+            if empty {
+                EMPTY_LISTS.fetch_add(1, Ordering::Relaxed);
+                continue;
             }
             #[cfg(feature = "diagnostics")]
             marks.push((
@@ -8297,7 +8403,7 @@ impl HostList {
             }
         }
         // SAFETY: our list.
-        if let Err(e) = unsafe { self.list.Close() } {
+        if let Err(e) = unsafe { self.list.quiet().Close() } {
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
@@ -8336,6 +8442,7 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         card_times::title_reset(self);
         self._alive.used();
+        self.list.opened();
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.deferred() = Deferred::default();
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -8367,7 +8474,7 @@ impl HostList {
         let reset = unsafe {
             self.allocator
                 .Reset()
-                .and_then(|()| self.list.Reset(&self.allocator, None))
+                .and_then(|()| self.list.quiet().Reset(&self.allocator, None))
         };
         if let Err(e) = reset {
             fail(format_args!("a host command list did not reset ({e})"));
@@ -9072,6 +9179,35 @@ impl HostList {
     /// Stores `what` (`bytes` of it) at `dst` once the list has run.
     pub(crate) fn defer_write(&self, dst: *mut u8, what: crate::queue::Written, bytes: usize) {
         self.deferred().writes.push((dst as usize, what, bytes));
+    }
+
+    /// Keeps `object` until the list is reset, after its last execution
+    /// (`crate::hwrt`'s structure-build scratch).
+    pub(crate) fn hold(&self, object: Box<dyn Send>) {
+        self.deferred().held.push(object);
+    }
+
+    /// `work` runs as the list is submitted, at this place among its
+    /// submission-time steps (in the order of the lists). It writes host
+    /// memory only (`crate::hwrt`'s books).
+    pub(crate) fn at_submit(&self, work: impl Fn() + Send + 'static) {
+        self.deferred().copies.push(Step::Host(Box::new(work), (0, 0)));
+    }
+
+    /// `size` bytes of upload memory held until the list is reset, filled by
+    /// `fill` (given the CPU address) as the list is submitted, at this
+    /// place among its steps; `read` is the title memory `fill` reads
+    /// (from, to; empty for none). (`crate::hwrt`'s instance tables.)
+    pub(crate) fn plane_upload(
+        &self,
+        size: u64,
+        read: (usize, usize),
+        fill: impl Fn(usize) + Send + 'static,
+    ) -> Option<ID3D12Resource> {
+        let (buffer, data) = self.upload(host()?, size)?;
+        let data = data as usize;
+        self.deferred().copies.push(Step::Host(Box::new(move || fill(data)), read));
+        Some(buffer)
     }
 
     /// A mapped upload buffer of `size` bytes, alive until the list is
@@ -11136,6 +11272,21 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 
 const BUFFERS: u32 = 2;
 
+/// `VICTORY_PRESENT_PACE=1` (off by default; from Tim-van-Oudheusden's fork): before each
+/// `Present`, wait until the previous present's copy has landed. One frame stays queued on the
+/// card, but the submitting thread no longer sends two frames back to back and then stalls
+/// for two frames on the next fence (a sawtooth in frame times).
+fn present_pace() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_PRESENT_PACE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("presents wait for the previous present's copy (VICTORY_PRESENT_PACE=1)");
+        }
+        on
+    })
+}
+
 struct Presenter {
     swap_chain: IDXGISwapChain3,
     width: u32,
@@ -11146,6 +11297,8 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    /// The previous present's submission, for [`present_pace`].
+    prev_present_flown: u64,
     hwnd: HWND,
     meter: Meter,
     /// Composes a second presented plane over the first ([`crate::compose`]).
@@ -11416,12 +11569,14 @@ impl Meter {
                         [0, 1, 2].map(|i| crate::draw::HEAP_TEXTURES_PARTLY[i].load(Ordering::Relaxed));
                     tracing::info!(
                         "textures picked by index, the queue: {queued} slots, {due} of them due (the oldest written {oldest} frames ago), \
-                         {away} waiting for their memory, {partly} uploaded in part; since the start: {} slots found uploaded already by \
+                         {away} waiting for their memory, {partly} uploaded in part, {} waiting for a second look after a whole upload ({} due); since the start: {} slots found uploaded already by \
                          the draws that read them through tables, {} writes of tables' slots (due some frames later), {} slots taken out \
                          as read through a table, {parts} uploads of textures not all mapped ({tails} of them without their first page), \
                          {same} looks that found no more mapped; {} slots made stale by a newer view of other memory there, \
                          {} ranges of memory mapped, unmapped or written under texture views ({} dropped), {} slots made due by them, \
                          {} made slots found unmapped and made null",
+                        crate::descriptor::host::QUEUE_RECHECKS[0].load(Ordering::Relaxed),
+                        crate::descriptor::host::QUEUE_RECHECKS[1].load(Ordering::Relaxed),
                         crate::draw::HEAP_TEXTURES_TABLED.load(Ordering::Relaxed),
                         crate::descriptor::host::TABLED_WRITES[0].load(Ordering::Relaxed),
                         crate::descriptor::host::TABLED_WRITES[1].load(Ordering::Relaxed),
@@ -11500,6 +11655,16 @@ impl Meter {
                     );
                 }
                 crate::wc::log(wc_sample);
+                if crate::hwrt::requested() {
+                    crate::hwrt::report_line(frames);
+                }
+                if crate::gpu_ro::on() {
+                    let left = crate::gpu_ro::LEFT_OUT.swap(0, std::sync::atomic::Ordering::Relaxed);
+                    tracing::info!(
+                        "shader writes left out as GPU read-only title memory (VICTORY_GPU_RO_SKIP): {:.1} MB a frame",
+                        left as f64 / 1e6 / frames
+                    );
+                }
                 crate::lefttrap::log();
                 pacing_line();
                 crate::fsr_fg::line();
@@ -11895,6 +12060,16 @@ impl Host {
             // `VICTORY_PACE_AT_PRESENT=1`: the frame pacer's wait, here on the thread that presents
             // rather than on the title's; the frame's copy is sent already (`crate::pacer`).
             crate::pacer::before_host_present(frame);
+            // `VICTORY_PRESENT_PACE=1`: present only once the previous present's copy has landed.
+            if present_pace() && flown != 0 {
+                let prev = p.prev_present_flown;
+                if prev != 0 {
+                    relay_wait(WHY_SYNC, |_| FINISHED.load(Ordering::Acquire) >= prev);
+                }
+                p.prev_present_flown = flown;
+            } else {
+                p.prev_present_flown = 0;
+            }
             let mut showing = crate::timeline::span("the host's Present");
             crate::fsr_fg::presenting();
             let fg = crate::fsr_fg::present_guard();
@@ -11960,6 +12135,7 @@ impl Host {
                 format,
                 copy,
                 ahead: Vec::new(),
+                prev_present_flown: 0,
                 hwnd,
                 meter: Meter::new(),
                 composer: None,

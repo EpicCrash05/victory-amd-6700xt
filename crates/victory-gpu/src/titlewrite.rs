@@ -271,7 +271,7 @@ fn learn(rip: usize, same: bool, can_look: bool) {
         return;
     }
     // (Nothing more once the file has been refused.)
-    if std::env::var_os("VICTORY_WRITE_SITES").is_none()
+    if std::env::var_os("VICTORY_WRITE_SITES").is_none_or(|v| v == "auto")
         || SITES_FILE.get().is_some_and(Option::is_none)
     {
         return;

@@ -68,6 +68,32 @@ fn fullest_first() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_FULLEST").is_some_and(|v| v == "1"))
 }
 
+/// Textures of 1 MiB and more are cut from blocks of their own, the smaller
+/// ones from others (`VICTORY_POOL_SIZE_CLASSES=1`; off by default).
+///
+/// From elaboratecl/VIctory-AMD-4K 2a4dce46. With RT on Series S the texture
+/// blocks held 1.8-2.4 GB no texture used, in holes spread over all of them
+/// (compaction let only 13-67 MB go): small textures left in a block keep
+/// the big ones' holes from coming together. An empty block takes the class
+/// of its first piece; a piece goes to a block of the other class only when
+/// no new block can be had.
+fn size_classes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_POOL_SIZE_CLASSES").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("texture blocks by size: 1 MiB and more apart from the smaller (VICTORY_POOL_SIZE_CLASSES)");
+        }
+        on
+    })
+}
+
+/// The size from which a texture is of the large class ([`size_classes`]).
+const LARGE_PIECE: u64 = 1 << 20;
+
+/// Pieces cut across classes because no new block could be had.
+static CROSS_CLASS: AtomicUsize = AtomicUsize::new(0);
+
 /// Whether [`GROW`] is heeded (`VICTORY_POOL_NO_GROW=1`; off by default).
 fn no_grow() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -266,6 +292,8 @@ struct Block<B> {
     /// When that was (ms).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     since: u64,
+    /// Of the large class ([`size_classes`]), taken from its first piece.
+    large: bool,
 }
 
 struct Pool<B> {
@@ -282,11 +310,21 @@ struct Pool<B> {
     /// A piece is cut from the fullest block that has room for it, not from
     /// the first ([`fullest_first`]).
     fullest: bool,
+    /// Pieces of 1 MiB and more lie apart from the smaller ([`size_classes`]).
+    classes: bool,
 }
 
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
-        Pool { blocks: Vec::new(), resting: VecDeque::new(), spare: 0, most, retry_growth_at: 0, fullest: false }
+        Pool {
+            blocks: Vec::new(),
+            resting: VecDeque::new(),
+            spare: 0,
+            most,
+            retry_growth_at: 0,
+            fullest: false,
+            classes: false,
+        }
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
@@ -311,6 +349,11 @@ impl<B: Clone> Pool<B> {
             return None;
         }
         self.rested(now);
+        let large = len >= LARGE_PIECE;
+        let classes = self.classes;
+        let whole = block_bytes();
+        // Of its class, or empty (it takes the class of what is cut first).
+        let fits = |b: &Block<B>| !classes || b.large == large || b.free.whole(whole);
         let mut found = None;
         if self.fullest {
             // Those with room for it at all, the one with the least first.
@@ -320,7 +363,7 @@ impl<B: Clone> Pool<B> {
                 .enumerate()
                 .filter_map(|(i, b)| {
                     let b = b.as_ref()?;
-                    (ripe.is(b) && b.free.1 >= len).then_some((b.free.1, i))
+                    (ripe.is(b) && fits(b) && b.free.1 >= len).then_some((b.free.1, i))
                 })
                 .collect();
             order.sort_unstable();
@@ -329,6 +372,7 @@ impl<B: Clone> Pool<B> {
         for (i, block) in self.blocks.iter_mut().enumerate().take(if self.fullest { 0 } else { usize::MAX }) {
             if let Some(block) = block
                 && ripe.is(block)
+                && fits(block)
                 && let Some(start) = block.free.take(len, align)
             {
                 found = Some((i, start));
@@ -337,19 +381,46 @@ impl<B: Clone> Pool<B> {
         }
         if found.is_none() && ripe.ahead > 0 {
             // The one that has been there the longest.
-            let mut unripe: Vec<(u64, usize)> =
-                self.blocks.iter().enumerate().filter_map(|(i, b)| Some((b.as_ref()?.made, i))).collect();
+            let mut unripe: Vec<(u64, usize)> = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    let b = b.as_ref()?;
+                    fits(b).then_some((b.made, i))
+                })
+                .collect();
             unripe.sort_unstable();
             found = unripe.into_iter().find_map(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
         }
         let (i, start) = match found {
             Some(found) => found,
-            None => {
-                let memory = self.grow(now, &mut make)?;
-                let i = self.add(memory, ripe.started);
-                (i, self.blocks[i].as_mut()?.free.take(len, align)?)
-            }
+            None => match self.grow(now, &mut make) {
+                Some(memory) => {
+                    let i = self.add(memory, ripe.started);
+                    (i, self.blocks[i].as_mut()?.free.take(len, align)?)
+                }
+                // No new block: any ripe block with room, of either class.
+                None if classes => {
+                    let found = self.blocks.iter_mut().enumerate().find_map(|(i, b)| {
+                        let b = b.as_mut().filter(|b| ripe.is(b))?;
+                        Some((i, b.free.take(len, align)?))
+                    })?;
+                    let n = CROSS_CLASS.fetch_add(1, Ordering::Relaxed) + 1;
+                    if n.is_power_of_two() {
+                        tracing::info!("textures cut from a block of the other size class (no new block): {n}");
+                    }
+                    found
+                }
+                None => return None,
+            },
         };
+        if classes && let Some(block) = self.blocks[i].as_mut() {
+            // Only the piece just cut is in it: the block is of its class.
+            if block.free.1 + len == whole {
+                block.large = large;
+            }
+        }
         if ripe.ahead > 0 {
             if !ripe.is(self.blocks[i].as_ref()?) {
                 let n = UNRIPE.fetch_add(1, Ordering::Relaxed) + 1;
@@ -392,7 +463,7 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(block_bytes()), used_to: 0, made, since: crate::host::now_ms() });
+        self.blocks[i] = Some(Block { memory, free: Ranges::new(block_bytes()), used_to: 0, made, since: crate::host::now_ms(), large: false });
         i
     }
 
@@ -737,6 +808,43 @@ pub(crate) fn pooled(texture: &ID3D12Resource) -> bool {
     unsafe { texture.GetPrivateData(&KEY, &mut size, None) }.is_ok() && size > 0
 }
 
+/// The index of the block of textures `texture` was cut from; `None` when it
+/// was not cut from one. No pool is locked (after the texture-pool compaction
+/// of Mehmet Can Özcan's fork, 87ab23ea8).
+pub(crate) fn block_of(texture: &ID3D12Resource) -> Option<usize> {
+    let mut size = std::mem::size_of::<*mut c_void>() as u32;
+    let mut unknown: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the private data under `KEY` is only ever a `Reclaim` of ours
+    // (`give_back_with`); D3D12 hands the interface back with a reference
+    // added, which `release` takes away again. The texture keeps its own
+    // reference throughout, so this never frees the piece.
+    unsafe {
+        texture.GetPrivateData(&KEY, &mut size, Some((&raw mut unknown).cast())).ok()?;
+        if unknown.is_null() {
+            return None;
+        }
+        let block = (*unknown.cast::<Reclaim>()).piece.block;
+        release(unknown);
+        Some(block)
+    }
+}
+
+/// The blocks of textures that hold something but are less than `per_mille`
+/// thousandths full: those that letting their idle textures go may empty and
+/// give back (`crate::resource`'s compaction).
+pub(crate) fn sparse_texture_blocks(per_mille: u64) -> std::collections::HashSet<usize> {
+    let size = block_bytes();
+    let pool = lock(&TEXTURES);
+    pool.blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, block)| {
+            let held = size.saturating_sub(block.as_ref()?.free.1);
+            (held > 0 && held.saturating_mul(1000) < size.saturating_mul(per_mille)).then_some(i)
+        })
+        .collect()
+}
+
 /// Makes `texture` give `piece` back when the last reference to it goes.
 fn give_back_with(texture: &ID3D12Resource, piece: Piece) {
     let made = Box::into_raw(Box::new(Reclaim { methods: &RECLAIM.0, references: AtomicU32::new(1), piece }));
@@ -782,6 +890,7 @@ pub(crate) unsafe fn texture(
     }
     let mut textures = lock(&TEXTURES);
     textures.fullest = fullest_first();
+    textures.classes = size_classes();
     let taken = textures.take_ripe(info.SizeInBytes, info.Alignment.max(1), now(), Ripe::now(), || {
         if !GROW.load(Ordering::Relaxed) && no_grow() {
             return None;
@@ -886,6 +995,28 @@ mod tests {
         pool.rested(4 * REST);
         assert_eq!(pool.take(quarter, 1, 4 * REST, &mut make).unwrap().0.block, 2);
         assert_eq!(pool.blocks(), 3);
+    }
+
+    #[test]
+    fn size_classes_keep_small_pieces_out_of_large_blocks() {
+        let mut pool: Pool<u32> = Pool::new(8);
+        pool.classes = true;
+        let mut n = 0;
+        let mut make = || {
+            n += 1;
+            Some(n)
+        };
+        let big = pool.take(LARGE_PIECE * 2, 1, 0, &mut make).unwrap().0;
+        let small = pool.take(LARGE_PIECE / 4, 1, 0, &mut make).unwrap().0;
+        assert_ne!(big.block, small.block);
+        let big2 = pool.take(LARGE_PIECE, 1, 0, &mut make).unwrap().0;
+        assert_eq!(big2.block, big.block);
+        // No new block: the small piece goes where there is room, of either class.
+        let mut pool: Pool<u32> = Pool::new(8);
+        pool.classes = true;
+        let big = pool.take(LARGE_PIECE * 2, 1, 0, || Some(1)).unwrap().0;
+        let small = pool.take(LARGE_PIECE / 4, 1, 0, || None).unwrap().0;
+        assert_eq!(small.block, big.block);
     }
 
     #[test]

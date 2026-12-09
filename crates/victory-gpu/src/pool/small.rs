@@ -10,7 +10,7 @@
 //! the card has the new memory ([`crate::host::mapped`]), on the thread that
 //! asked (the title's threads that translate its lists, the submitting lane).
 //! One of up to [`MOST`] bytes is now a placed resource in a 64 MiB heap of
-//! the same kind ([`super::BLOCK`]), made resident and waited for once; the
+//! the same kind ([`super::block_bytes`]), made resident and waited for once; the
 //! buffer is one placement and one mapping (`Map` of a placed buffer in a
 //! mapped heap gives its place in the heap's mapping, valid until the buffer
 //! goes). It starts in the state a buffer of its own started in.
@@ -35,7 +35,7 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
 #[cfg(feature = "diagnostics")]
 use super::lock;
-use super::{BLOCK, Piece, Pool, now};
+use super::{Piece, Pool, block_bytes, now};
 
 /// Buffers in the upload heap (write-combined for the CPU).
 pub(crate) const UPLOAD: usize = 0;
@@ -209,7 +209,11 @@ fn block(device: &ID3D12Device, kind: usize) -> Option<ID3D12Heap> {
         return None;
     }
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: BLOCK,
+        // (The pool's own block size: its ranges are `block_bytes()` long,
+        // and a 64 MiB heap under `VICTORY_POOL_BLOCK_MB=32` was half used,
+        // 16 a quarter: 11.4 GB of shared blocks holding 5.7 GB, the PC out
+        // of memory and host lists that would not close.)
+        SizeInBytes: block_bytes(),
         Properties: properties(kind),
         Alignment: 0,
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | crate::host::not_resident(),
@@ -322,7 +326,7 @@ pub(crate) fn room(tick: u64, limit: usize) {
 /// MiB of their pieces buffers hold.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn memory() -> [u64; 4] {
-    let blocks = |s: &'static Small| lock(&s.pool).blocks() as u64 * (BLOCK >> 20);
+    let blocks = |s: &'static Small| lock(&s.pool).blocks() as u64 * (block_bytes() >> 20);
     [blocks(&SMALL[UPLOAD]), blocks(&SMALL[SHARED]), SMALL[UPLOAD].held.load(Ordering::Relaxed) >> 20, SMALL[SHARED].held.load(Ordering::Relaxed) >> 20]
 }
 

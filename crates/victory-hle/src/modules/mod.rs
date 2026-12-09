@@ -33,6 +33,8 @@ pub mod rpcrt4;
 pub mod speech;
 pub mod storage;
 pub mod xasync;
+#[cfg(windows)]
+pub mod xboxbvh;
 pub mod xg;
 pub mod xgame;
 pub mod xgameruntime;
@@ -78,6 +80,12 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if fidelityfx::serving() {
         all.push(fidelityfx::module());
+    }
+    // Hardware ray tracing (`VICTORY_HW_RT=1`, ported from Darner): the
+    // title's `XboxBvhBuilder.dll` is ours, its builds DXR 1.1 structures.
+    #[cfg(windows)]
+    if victory_gpu::hwrt::requested() {
+        all.push(xboxbvh::module());
     }
     all
 }

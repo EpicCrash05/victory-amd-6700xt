@@ -99,6 +99,7 @@ fn shader(op: u32, wave64: bool) -> HostShader {
         root_uavs: l.root_uavs,
         root_indexed_views: res.root_indexed_views,
         unmarked_writes: false,
+        ray_queries: Default::default(),
     };
     assert_eq!(
         shader.root_srvs,

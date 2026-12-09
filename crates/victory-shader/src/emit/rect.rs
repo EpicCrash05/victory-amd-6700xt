@@ -416,6 +416,7 @@ mod tests {
             root_uavs: Vec::new(),
             root_indexed_views: Vec::new(),
             unmarked_writes: false,
+            ray_queries: Default::default(),
         };
         (
             host(crate::native::HwStage::Vs, vs),

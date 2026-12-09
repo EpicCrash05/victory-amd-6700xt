@@ -27,6 +27,8 @@ mod crash;
 #[cfg(windows)]
 pub mod bench_route;
 #[cfg(windows)]
+pub mod rt_bvh;
+#[cfg(windows)]
 pub mod descriptor_sites;
 pub mod frame_rate;
 pub mod prepare;

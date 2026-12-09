@@ -135,10 +135,18 @@ fn kind_of_protection(protect: u32) -> Kind {
 /// The title asked for `[at, at + len)` with the console's `protect`
 /// (reserved, committed or allocated): the newest word on that range.
 pub fn title_memory_protection(at: usize, len: usize, protect: u32) {
+    crate::gpu_ro::noted(at, len, protect);
     if !on() || at == 0 || len == 0 {
         return;
     }
     insert(&mut ranges().write().unwrap_or_else(|e| e.into_inner()), at, at.saturating_add(len), kind_of_protection(protect));
+}
+
+/// The title replaced part of a placeholder with `protect`: only what shaders may write there is
+/// kept from it ([`crate::gpu_ro`]); the census and what is left on the card go by the
+/// placeholder's own word, as before.
+pub fn title_memory_part_protection(at: usize, len: usize, protect: u32) {
+    crate::gpu_ro::noted(at, len, protect);
 }
 
 /// Puts `[from, to)` as `kind`, cutting what it overlaps.

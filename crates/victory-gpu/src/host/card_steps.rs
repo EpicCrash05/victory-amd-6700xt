@@ -882,6 +882,24 @@ mod late {
     const PAGE: usize = 4096;
 
     static PAGES: Mutex<Option<std::collections::HashSet<usize>>> = Mutex::new(None);
+    /// With [`exact`]: the byte ranges found written late, not their pages.
+    static RANGES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+    /// Whether what was found written late is kept as the fills' own bytes
+    /// (`VICTORY_LEARN_EXACT=1`) instead of their 4 KiB pages: on Series X
+    /// with ray tracing the 26 ms a frame of waits were fills of 0x120 bytes
+    /// on a page learned from a fill of 0xf0 bytes beside them. A fill the
+    /// title does write late is still learned, from its own compare.
+    pub(super) fn exact() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var_os("VICTORY_LEARN_EXACT").is_some_and(|v| v == "1");
+            if on {
+                tracing::info!("card steps: places written late are learned by their bytes (VICTORY_LEARN_EXACT=1)");
+            }
+            on
+        })
+    }
     /// Fills done on the card compared, found written again, submissions
     /// refused for a learned page; pages learned in all; fills done on the CPU
     /// compared, found written again.
@@ -904,6 +922,10 @@ mod late {
 
     /// Whether the title was found writing a page of `[from, to)` late.
     pub(super) fn written(from: usize, to: usize) -> bool {
+        if exact() {
+            let ranges = RANGES.lock().unwrap_or_else(|e| e.into_inner());
+            return ranges.iter().any(|&(a, b)| a < to && from < b);
+        }
         let pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
         pages.as_ref().is_some_and(|p| (from / PAGE..to.div_ceil(PAGE)).any(|page| p.contains(&page)))
     }
@@ -969,6 +991,19 @@ mod late {
     }
 
     fn learn(from: usize, to: usize, by: &str) {
+        if exact() {
+            let mut ranges = RANGES.lock().unwrap_or_else(|e| e.into_inner());
+            if !ranges.iter().any(|&(a, b)| a <= from && to <= b) {
+                ranges.push((from, to));
+                COUNTS[3].fetch_add(1, Ordering::Relaxed);
+                tracing::info!(
+                    fill = format_args!("{from:#x}+{:#x}", to - from),
+                    by,
+                    "card steps: the title wrote a constant buffer after the submission that reads it was sent; fills                      over these bytes wait from now on"
+                );
+            }
+            return;
+        }
         let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
         let pages = pages.get_or_insert_with(Default::default);
         for page in from / PAGE..to.div_ceil(PAGE) {

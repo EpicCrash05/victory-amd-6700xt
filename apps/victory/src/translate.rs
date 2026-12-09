@@ -747,6 +747,21 @@ fn check(
         let hash = blake3::hash(format!("{shader:?}").as_bytes()).to_hex();
         t.lines.push(format!("{}  emitted {}", label(), &hash[..16]));
     }
+    // With `VICTORY_HW_RT=1`: what became of the program's traversal loops.
+    if t.list && shader.ray_queries.found() > 0 {
+        let q = &shader.ray_queries;
+        t.lines.push(format!(
+            "{}  ray queries lifted {} of {} (per-lane {}/{}, wave-shared {}/{}){}",
+            label(),
+            q.lifted(),
+            q.found(),
+            q.lifted[0],
+            q.found[0],
+            q.lifted[1],
+            q.found[1],
+            q.why.as_deref().map(|w| format!("; not lifted: {w}")).unwrap_or_default()
+        ));
+    }
     // `VICTORY_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
         && let Ok(dir) = std::env::var("VICTORY_EMIT_DUMP")

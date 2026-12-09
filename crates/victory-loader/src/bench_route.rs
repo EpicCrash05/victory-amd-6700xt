@@ -407,6 +407,11 @@ fn player() -> Step<Entity> {
     Ok(Entity([r[0], r[1]]))
 }
 
+/// Whether the game still has `e` (DOES_ENTITY_EXIST).
+fn exists(e: Entity) -> Step<bool> {
+    Ok(e.valid() && call(DOES_ENTITY_EXIST, &[e.0[0], e.0[1]])?[0] & 0xff != 0)
+}
+
 fn coords(e: Entity) -> Step<(f32, f32, f32)> {
     let r = call(GET_ENTITY_COORDS, &[e.0[0], e.0[1], 0])?;
     Ok((
@@ -1187,6 +1192,22 @@ impl Flight {
         }
         let z = bench::downtown_height(self.ground);
         let p = vector(x, y, z);
+        // The mover (the route's car) may be cleaned up by the game: moving
+        // a handle that no longer exists read a null in the title (run zb1,
+        // 2026-12-08: SET_ENTITY_COORDS_NO_OFFSET faulted, the script thread
+        // stopped there, and the title's watchdog ended the run 32 s later).
+        // The flight goes on with the player.
+        if !exists(self.mover)? {
+            let me = player()?;
+            if !me.valid() || !exists(me)? {
+                return Ok(());
+            }
+            tracing::warn!("bench route: downtown: the mover is gone; the player flies on");
+            set_invincible(me)?;
+            call(SET_ENTITY_COLLISION, &[me.0[0], me.0[1], flag(false), flag(false), flag(false)])?;
+            freeze(me, true)?;
+            self.mover = me;
+        }
         let e = self.mover;
         call(
             SET_ENTITY_COORDS_NO_OFFSET,

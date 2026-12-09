@@ -83,7 +83,7 @@ const FALLBACK_BUTTONS: [(u8, u32); 14] = [
     (b'H', RIGHT_STICK),
 ];
 
-/// Opt-in PC-style keyboard bindings for the stand-in gamepad
+/// Opt-in GTA V PC-style keyboard bindings for the stand-in gamepad
 /// (`VICTORY_KBM_GTA=1`). Left stick stays W/A/S/D; right stick is driven by
 /// mouse look (toggled with F2 or `` ` `` / `~`) plus I/J/K/L fallback;
 /// triggers come from LMB (RT) and RMB (LT). `Host::keys()` reports specific
@@ -117,13 +117,13 @@ const GTA_BUTTONS: [(u8, u32); 26] = [
     (b'G', LEFT),           // G: Throw / Context left (D-pad Left)
 ];
 
-/// Whether mouse-look lock (`~` / `F2`) is currently active; read by
+/// Whether GTA mouse-look lock (`~` / `F2`) is currently active; read by
 /// `lifecycle` on `WM_SETCURSOR` to auto-hide the Windows cursor inside the
 /// game window's client area while locked.
 #[cfg(windows)]
 static CURSOR_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Returns true while mouse-look lock (`~` / `F2`) is active and the
+/// Returns true while GTA mouse-look lock (`~` / `F2`) is active and the
 /// cursor should be hidden inside the client area.
 #[cfg(windows)]
 pub(crate) fn cursor_locked() -> bool {
@@ -139,7 +139,7 @@ fn parse_env_flag(value: &str) -> bool {
     )
 }
 
-/// PC-style keyboard + mouse stand-in pad (`VICTORY_KBM_GTA=1`).
+/// GTA V PC-style keyboard + mouse stand-in pad (`VICTORY_KBM_GTA=1`).
 /// Off by default so the existing keyboard table and tests stay unchanged.
 fn gta_kbm() -> bool {
     static ENABLED: LazyLock<bool> =

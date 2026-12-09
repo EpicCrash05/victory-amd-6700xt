@@ -222,8 +222,11 @@ fn shade() -> [f32; 2] {
     })
 }
 
+// (The depth table is volatile: for the roles that do not read the depth the
+// image's UAV sits in it, and a static range must hold views of its own type:
+// the debug layer's message 646, hundreds a minute.)
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
+#define RS "RootConstants(num32BitConstants=16, b0), DescriptorTable(SRV(t0, flags = DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)

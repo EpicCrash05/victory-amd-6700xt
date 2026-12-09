@@ -81,6 +81,7 @@
 //!   It binds nothing.
 
 mod bitcode;
+pub(crate) mod code_patch;
 mod container;
 #[cfg(all(test, windows))]
 mod cube_lod_tests;
@@ -88,6 +89,8 @@ mod cube_lod_tests;
 mod diff_tests;
 #[cfg(all(test, windows))]
 mod intersect_tests;
+#[cfg(test)]
+mod rayquery_tests;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
 mod lower;
@@ -123,7 +126,7 @@ pub use sampler::StaticSampler;
 pub use lower::{host_settings, memory_one, vmem_align4, set_host_max_wave, set_host_rdna, set_thread_max_wave};
 pub use rect::rect_list_gs;
 pub use shader::{
-    MARK_BITS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MARKS, SLOT_MEMORY, SLOT_STRIDES, SLOT_VIEW_TABLE,
+    MARK_BITS, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MARKS, SLOT_MEMORY, SLOT_STRIDES, SLOT_TLAS_BASE, SLOT_TLAS_MAX, SLOT_VIEW_TABLE,
     SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
     constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
@@ -184,6 +187,160 @@ pub fn group_sync() -> u8 {
         Some("1") => 1,
         _ => 2,
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`hw_rt`], for its thread only.
+    pub(crate) static TEST_HW_RT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `VICTORY_HW_RT=1` (off by default; being measured): hardware ray tracing.
+/// The console's traversal loops of the title's ray-tracing compute programs
+/// (`image_bvh64_intersect_ray`, `image_bvh_intersect_ray` pairs) are lifted
+/// to DXR 1.1 `RayQuery` where every value they leave behind is accounted for
+/// (`lower/rayquery.rs`); a loop that is not keeps the software traversal
+/// (`intersect.rs`). The host builds the acceleration structures from the
+/// title's `XboxBvhBuilder` calls (`victory-gpu` `hwrt.rs`) and reads this
+/// same variable (`victory_gpu::hwrt::requested`). Not with
+/// `VICTORY_BVH_BUILDER=1` (the host keeps hardware RT and says so). Part of
+/// the translation: the shader cache keys on it. (Ported from
+/// Leslie-d-a and contributors 570a7f7c/61e389e0; original by dakisback2
+/// 85b0b11b, ecc49d5b and 72f8316a.)
+pub fn hw_rt() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_HW_RT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`hw_rt_lift`], for its thread only.
+    pub(crate) static TEST_HW_RT_LIFT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `VICTORY_HW_RT_LIFT=0` (diagnostic, #3706; unset or any other value: the
+/// loops are lifted as before): with [`hw_rt`], no traversal loop is lifted
+/// to `RayQuery`, so every ray takes the software walk's forced miss
+/// ([`bvh_miss`]), while the host keeps everything else of the hardware path
+/// (the HLE builder, bottom/top level builds and refits, the instances'
+/// remap, the index/vertex copies). It tells a device removal in the
+/// structure building from one in the lifted traversal. The loops are still
+/// found and counted (`lifted 0 of N`, reason `VICTORY_HW_RT_LIFT=0`). Part of
+/// the translation: the shader cache keys on it when set to 0.
+pub fn hw_rt_lift() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_HW_RT_LIFT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("VICTORY_HW_RT_LIFT").is_some_and(|v| v == "0"))
+}
+
+/// `VICTORY_HW_RT_LIFT_SKIP=all|<id>,<id>` and `VICTORY_HW_RT_LIFT_ONLY=<id>,<id>`
+/// (diagnostic; unset: every program lifted as before): programs left on the
+/// software walk (every ray of theirs misses), named by the start (6+ hex digits) of
+/// their blake3 hash (the `hash=` of the `ray queries lifted` log line), or
+/// `bvh64` / `bvh32` for every program with a loop of that kind; `all` for all. For finding which ray-traced pass makes the
+/// hardware path's picture wrong. Part of the translation (cache key).
+pub fn lift_filter() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        let skip = std::env::var("VICTORY_HW_RT_LIFT_SKIP").unwrap_or_default();
+        let only = std::env::var("VICTORY_HW_RT_LIFT_ONLY").unwrap_or_default();
+        if skip.trim().is_empty() && only.trim().is_empty() {
+            String::new()
+        } else {
+            format!("skip={};only={}", skip.trim().to_ascii_lowercase(), only.trim().to_ascii_lowercase())
+        }
+    })
+}
+
+pub(crate) fn lift_skipped(has64: bool, has32: bool) -> bool {
+    let f = lift_filter();
+    if f.is_empty() {
+        return false;
+    }
+    let (skip, only) = f.split_once(";only=").unwrap_or((f, ""));
+    let skip = skip.trim_start_matches("skip=");
+    let program = PROGRAM.with(|p| p.borrow().clone());
+    let listed = |l: &str| {
+        l.split(',').map(str::trim).any(|x| {
+            (x == "bvh64" && has64) || (x == "bvh32" && has32) || (x.len() >= 6 && !program.is_empty() && program.starts_with(x))
+        })
+    };
+    if skip == "all" || (!skip.is_empty() && listed(skip)) {
+        return true;
+    }
+    !only.is_empty() && !listed(only)
+}
+
+/// `VICTORY_HW_RT_TMIN=<metres>` (unset or 0: as before): the lifted ray
+/// queries' `TMin` is raised to at least this (and kept at or below `TMax`).
+/// The console's triangle test and the host's RT cores do not agree on hits
+/// a hair from the ray's start, so rays leaving a surface can hit that
+/// surface (self-shadowing: black faces). Part of the translation: the shader
+/// cache keys on it.
+pub fn hw_rt_tmin() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        std::env::var("VICTORY_HW_RT_TMIN")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0)
+    })
+}
+
+/// `VICTORY_HW_RT_SYNTH=flip|up|0` (diagnostic; unset: as before). The lifted
+/// queries make up the hit triangle's vertices (`rayquery::AttrKind::SynthTriVertex`)
+/// so that its normal faces back along the ray. `flip` turns that normal
+/// around, `up` makes it world +Z-ish (the object's +Z), `0` gives all three
+/// vertices at the origin (a zero normal). For telling whether the made-up
+/// normal is what darkens the hardware path's picture. Part of the
+/// translation: the shader cache keys on it.
+pub fn hw_rt_synth() -> u8 {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VICTORY_HW_RT_SYNTH").as_deref() {
+        Ok("flip") => 1,
+        Ok("up") => 2,
+        Ok("0") => 3,
+        _ => 0,
+    })
+}
+
+/// What became of a compute program's ray queries with [`hw_rt`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RayQueries {
+    /// Root `RaytracingAccelerationStructure` SRVs of the lifted queries:
+    /// `(tlas_root_slot, table_root_slot, table_dword)`, `tlas_root_slot` in
+    /// `SLOT_TLAS_BASE..=SLOT_TLAS_MAX` (also in `root_srvs`). The host binds
+    /// there the host structure of the console structure whose address is in
+    /// the buffer descriptor at dword `table_dword` of the table of root
+    /// parameter `table_root_slot`.
+    pub tlas_srvs: Vec<(u8, u8, u32)>,
+    /// Traversal loops found: per-lane (`image_bvh64_intersect_ray`), and
+    /// wave-shared pairs (`image_bvh_intersect_ray`).
+    pub found: [u16; 2],
+    /// Of those, lifted to `RayQuery` (the others keep the software walk).
+    pub lifted: [u16; 2],
+    /// Why the first loop not lifted was not (short).
+    pub why: Option<String>,
+}
+
+impl RayQueries {
+    /// Traversal loops found.
+    pub fn found(&self) -> u32 {
+        u32::from(self.found[0]) + u32::from(self.found[1])
+    }
+
+    /// Of those, lifted.
+    pub fn lifted(&self) -> u32 {
+        u32::from(self.lifted[0]) + u32::from(self.lifted[1])
+    }
 }
 
 /// Whether buffer atomics of the ray-tracing structure builder stand between
@@ -255,6 +412,40 @@ pub fn for_program<R>(hash: &str, f: impl FnOnce() -> R) -> R {
     let r = f();
     PROGRAM.with(|p| *p.borrow_mut() = before);
     r
+}
+
+/// Whether console wave64 compute programs whose cross-lane code stays inside
+/// 32-lane halves run in host waves of 32 on a 64-lane host too
+/// (`VICTORY_WAVE32_RELAX=1`, or `=<hash>,...` for those programs, [`for_program`]),
+/// as they do on NVIDIA. Only the exact case: no lane reads across halves and no
+/// LDS shared within a console wave of a group over 32; the two-wave exchange
+/// stays NVIDIA's. RDNA runs divergent code (the ray walkers) better in waves of
+/// 32 (after NootNoot1234/ReVictory-RDNA2's RDNA 2 wave policy). Part of the
+/// translation: the shader cache keys on it.
+pub fn wave32_relax() -> bool {
+    enum Which {
+        Off,
+        All,
+        Some(Vec<String>),
+    }
+    static ON: std::sync::OnceLock<Which> = std::sync::OnceLock::new();
+    let which = ON.get_or_init(|| match std::env::var("VICTORY_WAVE32_RELAX") {
+        Ok(v) if v == "1" => Which::All,
+        Ok(v) => {
+            let list: Vec<String> = v
+                .split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .collect();
+            if list.is_empty() { Which::Off } else { Which::Some(list) }
+        }
+        Err(_) => Which::Off,
+    });
+    match which {
+        Which::Off => false,
+        Which::All => true,
+        Which::Some(list) => PROGRAM.with(|p| list.iter().any(|h| *h == *p.borrow())),
+    }
 }
 
 /// Whether a 128-byte box node's second half takes its copy from the first
@@ -519,6 +710,8 @@ pub struct HostShader {
     /// root view, by address, typed, or through a view of unknown heap slot):
     /// the host compares what it may write whole, as without marks.
     pub unmarked_writes: bool,
+    /// Ray queries lifted to `RayQuery` (`VICTORY_HW_RT`), and their structures' root SRVs.
+    pub ray_queries: RayQueries,
 }
 
 /// Whether translations mark the title pages their buffer stores touch
@@ -1047,6 +1240,7 @@ fn emit_program(
         root_uavs: l.root_uavs,
         root_indexed_views: res.root_indexed_views.clone(),
         unmarked_writes: l.unmarked_writes,
+        ray_queries: RayQueries { tlas_srvs: l.tlas_srvs, ..l.ray_queries },
     };
     Ok((shader, wave_size))
 }
@@ -1918,6 +2112,7 @@ mod tests {
             root_uavs: Vec::new(),
             root_indexed_views: Vec::new(),
             unmarked_writes: false,
+            ray_queries: Default::default(),
         };
         let file = |var: &str, stage| {
             std::env::var(var).ok().map(|p| super::HostShader {
@@ -1931,6 +2126,7 @@ mod tests {
                 root_uavs: Vec::new(),
                 root_indexed_views: Vec::new(),
                 unmarked_writes: false,
+                ray_queries: Default::default(),
             })
         };
         let ps = file("VICTORY_REF_PS", crate::HwStage::Ps).unwrap_or(ps);
@@ -2541,6 +2737,7 @@ mod tests {
             root_uavs: l.root_uavs,
             root_indexed_views: Vec::new(),
             unmarked_writes: false,
+            ray_queries: Default::default(),
         };
         let (root, pso) = host.compute_pipeline(&cs).unwrap();
         // Twelve dwords: the loads below run across the view's end.
@@ -2677,6 +2874,7 @@ mod tests {
                 root_uavs: l.root_uavs,
                 root_indexed_views: Vec::new(),
                 unmarked_writes: false,
+                ray_queries: Default::default(),
             };
             let (root, pso) = host.compute_pipeline(&cs).unwrap();
             let views: Vec<super::host::View> = if raw {
@@ -2825,6 +3023,7 @@ mod tests {
                 root_uavs: l.root_uavs,
                 root_indexed_views: Vec::new(),
                 unmarked_writes: false,
+                ray_queries: Default::default(),
             };
             let (root, pso) = host.compute_pipeline(&cs).unwrap();
             let inputs: Vec<u32> = [
@@ -3242,6 +3441,7 @@ mod barycentric_tests {
             root_uavs: Vec::new(),
             root_indexed_views: Vec::new(),
             unmarked_writes: false,
+            ray_queries: Default::default(),
         };
         validate(&vs);
         // One triangle covers an 8x8 target, with attribute values 2, 6, 10.

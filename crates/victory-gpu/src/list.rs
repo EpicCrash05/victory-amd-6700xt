@@ -146,6 +146,22 @@ struct Part {
 const _: () = assert!(offset_of!(List, put) == 0x18);
 const _: () = assert!(offset_of!(List, pipeline_shadow) + 32 == 0x560);
 
+/// A hardware ray-tracing structure operation (`VICTORY_HW_RT=1`,
+/// [`crate::hwrt`]) at this place of title list `this`, recorded on the host
+/// list behind it in the title's order ([`thin::for_external`]); the title's
+/// binding is set again before its next draw or dispatch when the operation
+/// bound a pipeline of its own. (Ported from Darner's `record_hwrt`.)
+#[cfg(windows)]
+pub(crate) fn record_hwrt(this: This, op: crate::hwrt::HwRtOp) {
+    let Some(list) = thin::for_external(this) else { return };
+    with_state(list, |host, state| {
+        // (Set again whether or not it bound a pipeline of its own: its
+        // copies and barriers may have set heaps too.)
+        let _bound = crate::hwrt::execute_op(host, op);
+        state.external_compute();
+    });
+}
+
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
 #[cfg(windows)]
@@ -1548,6 +1564,69 @@ extern "system" fn clear_rtv(
     let _ = (this, handle, color, count, rects);
 }
 
+/// Whether the title's unordered-view clears are made (`VICTORY_CLEAR_UAV`,
+/// on; 0: dropped, as before 2026-12-04).
+fn clear_uav_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CLEAR_UAV").is_none_or(|v| v != "0"))
+}
+
+/// `ClearUnorderedAccessViewUint(gpu handle, cpu handle, resource, values,
+/// count, rects)` (0x1a8, after the two clears, as on PC): the title's
+/// FidelityFX upscaler makes these.
+extern "system" fn clear_uav_uint(
+    this: This,
+    gpu: u64,
+    cpu: u64,
+    resource: This,
+    values: *const [u32; 4],
+    count: u32,
+    rects: *const Rect,
+) {
+    clear_uav(this, [gpu, cpu], resource, values, false, count, rects);
+}
+
+/// `ClearUnorderedAccessViewFloat(...)` (0x1b0): four floats.
+extern "system" fn clear_uav_float(
+    this: This,
+    gpu: u64,
+    cpu: u64,
+    resource: This,
+    values: *const [u32; 4],
+    count: u32,
+    rects: *const Rect,
+) {
+    clear_uav(this, [gpu, cpu], resource, values, true, count, rects);
+}
+
+fn clear_uav(
+    this: This,
+    handles: [u64; 2],
+    _resource: This,
+    values: *const [u32; 4],
+    float: bool,
+    count: u32,
+    rects: *const Rect,
+) {
+    #[cfg(windows)]
+    {
+        if !clear_uav_on() {
+            return;
+        }
+        // SAFETY: the title passes four words (null is tolerated).
+        let Some(values) = (unsafe { values.as_ref() }).copied() else {
+            return;
+        };
+        let rects = (count > 0 && !rects.is_null()).then(|| {
+            // SAFETY: the title passes `count` rectangles, laid out as the host's.
+            unsafe { std::slice::from_raw_parts(rects.cast(), count as usize) }
+        });
+        with_state(this, |list, state| state.clear_uav(list, handles, values, float, rects));
+    }
+    #[cfg(not(windows))]
+    let _ = (this, handles, values, float, count, rects, clear_uav_on());
+}
+
 /// `ClearDepthStencilView(handle, flags, depth, stencil, count, rects)`;
 /// flags: 1 depth, 2 stencil.
 extern "system" fn clear_dsv(
@@ -2372,13 +2451,21 @@ fn group_census_skipped() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_CENSUS").is_some_and(|v| v == "skipped"))
 }
 
+/// With [`group_skip`]: a barrier whose access before is "no access" keeps the wait, as one that
+/// writes (`VICTORY_GROUP_SKIP_NONE=1`). The title marks first uses and discards so. Tried for
+/// the bright night with ray tracing (gs): not the cause, still bright (gsn, 2026-12-05).
+fn group_skip_none_writes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_GROUP_SKIP_NONE").is_some_and(|v| v == "1"))
+}
+
 /// With [`group_skip`]: a barrier whose access after writes keeps the wait (write after read:
 /// the next pass must not store over what the last one still reads). By default for global and
 /// buffer barriers (a texture's next use moves it to a new state, a transition that waits by
 /// itself); `VICTORY_GROUP_SKIP_WAR=1` for every kind, `=0` not at all (the old skip). 0 = off,
-/// 1 = all, 2 = buffers. Without it, ray tracing on, the night came out bright and washed;
-/// with it the picture is right. Speed: Series S RT 17.4 fps over six runs against 17.1 over three
-/// without (minutes 4-7, 2026-12-05), within the runs' noise.
+/// 1 = all, 2 = buffers. Without it, ray tracing on, the night came out bright and washed (gs);
+/// with it the picture is right (gwb). Speed: Series S RT 17.4 fps over six runs against 17.1 over
+/// three without (minutes 4-7, 2026-12-05), within the runs' noise.
 fn group_skip_war() -> u8 {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *ON.get_or_init(|| match std::env::var("VICTORY_GROUP_SKIP_WAR").as_deref() {
@@ -2498,6 +2585,9 @@ pub(crate) fn groups_need_wait(count: u32, groups: *const u8) -> bool {
                 )
             };
             seen |= before;
+            if before == NO_ACCESS && group_skip_none_writes() {
+                writes = true;
+            }
             let war = group_skip_war();
             if war != 0 && (war == 1 || kind != 1) && after != NO_ACCESS && (after == 0 || after & !READS != 0) {
                 writes = true;
@@ -2787,7 +2877,7 @@ fn defer_write(this: This, address: u64, what: Written, bytes: usize) {
 /// layout): IUnknown 3, object 4, device child 1, list 1, graphics list 96
 /// (59 as on PC, then console ones), then versions 1-6 (6 + 1 + 1 + 11 + 3
 /// + 13): 140 slots.
-const METHODS: [(usize, *const ()); 52] = [
+const METHODS: [(usize, *const ()); 54] = [
     (0, list_query as *const ()),
     (2, list_release as *const ()),
     (7, object::parent_device as *const ()),      // 0x38
@@ -2828,6 +2918,8 @@ const METHODS: [(usize, *const ()); 52] = [
     (50, state::targets as *const ()),            // 0x190
     (51, clear_dsv as *const ()),                 // 0x198
     (52, clear_rtv as *const ()),                 // 0x1a0
+    (53, clear_uav_uint as *const ()),            // 0x1a8
+    (54, clear_uav_float as *const ()),           // 0x1b0
     (59, execute_indirect as *const ()),          // 0x1d8 indirect
     (60, copy_memory as *const ()),               // 0x1e0
     (68, state::depth_bounds as *const ()),       // 0x220 depth bounds

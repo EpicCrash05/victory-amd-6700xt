@@ -24,6 +24,8 @@ pub mod runtime;
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use victory_gpu::console;
+/// `VICTORY_HW_RT_FREE_HOOK`: the loader's `RtBvhHeapFree` hook calls in here.
+pub use victory_gpu::hwrt::{free_hook_on as hwrt_free_hook_on, on_blas_freed as hwrt_on_blas_freed};
 #[cfg(all(windows, feature = "diagnostics"))]
 pub use victory_gpu::replay;
 

@@ -43,6 +43,18 @@ pub(super) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_COPIES_IN_PLACE").is_none_or(|v| v != "0"))
 }
 
+/// A destination's buffer is turned back to the common state behind each copy
+/// (`VICTORY_COPY_DEST_BACK`, on unless `0`): buffers decay to it only at the
+/// end of the whole submission, and the lists behind the copy read it as root
+/// views (upstream #350 did the same in its `place_copy`).
+pub(super) fn dest_back() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_DEST_BACK").is_none_or(|v| v != "0"))
+}
+
+/// Copies whose destination was turned back to the common state.
+pub(crate) static STATS_BACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The most bytes copied out of memory shaders do not write.
 const MOST: usize = 8 << 20;
 
@@ -287,7 +299,13 @@ impl HostList {
                     };
                     unsafe {
                         self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
-                        self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                        let mut turn = vec![transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)];
+                        // The buffer was promoted to a copy's source: a
+                        // copy's destination is not promoted from there.
+                        if dest_back() {
+                            turn.push(transition(&to.buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST));
+                        }
+                        self.list.ResourceBarrier(&turn);
                         wait_for_all(host, &self.list);
                         self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
@@ -302,6 +320,18 @@ impl HostList {
             (None, None) => return false,
         }
         unsafe { wait_for_all(host, &self.list) };
+        // The destination back to the common state (`dest_back`): left in
+        // `COPY_DEST`, a list behind this one in the same submission read it
+        // as a root view in a state that is not readable (the debug layer's
+        // message 538, hundreds a minute in play).
+        if dest_back() {
+            // SAFETY: an open list; the buffer is in `COPY_DEST` here, by
+            // the copy's promotion or the barrier above.
+            unsafe {
+                self.list.ResourceBarrier(&[transition(&to.buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+            }
+            STATS_BACK.fetch_add(1, Ordering::Relaxed);
+        }
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);

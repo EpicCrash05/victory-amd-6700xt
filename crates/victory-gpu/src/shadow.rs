@@ -3865,6 +3865,24 @@ impl Shadow {
         list.defer_gpu_write(self, address as usize, len as usize);
     }
 
+    /// [`Shadow::gpu_writes`] for shaders' unordered-access writes (not copy destinations): with
+    /// `VICTORY_GPU_RO_SKIP=1` the parts of the range the title asked to be GPU read-only are
+    /// left out ([`crate::gpu_ro`]); shaders cannot store there on the console.
+    pub(crate) fn shader_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
+        if crate::gpu_ro::on()
+            && self.place.is_none()
+            && let Some(parts) = crate::gpu_ro::writable_parts(address, len.min(self.left(address)))
+        {
+            let kept: u64 = parts.iter().map(|&(a, b)| b - a).sum();
+            crate::gpu_ro::LEFT_OUT.fetch_add(len.min(self.left(address)) - kept, Ordering::Relaxed);
+            for (a, b) in parts {
+                self.gpu_writes(list, a, b - a);
+            }
+            return;
+        }
+        self.gpu_writes(list, address, len);
+    }
+
     /// At submission, after the range's refresh: a submitted list's shaders
     /// write this range. Its bytes are kept to tell later what the GPU wrote:
     /// one snapshot per copy and submission, each byte taken once, when the

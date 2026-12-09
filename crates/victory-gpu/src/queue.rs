@@ -865,6 +865,51 @@ pub(crate) enum Written {
     SystemTimestamp,
 }
 
+/// `VICTORY_WATCH_W4=1` (diagnostics builds): the title's 4-byte GPU writes,
+/// looked at for the known title crash at +0x4e9b54a, where a list node's
+/// pointer kept its low half and got a small number (0x531, 0x3bd) for its
+/// high half. Logs each new address written once, with its value, and every
+/// write whose 4 bytes are the high half of what looks like a pointer
+/// (8-aligned pair: a nonzero low half, a high half of 1-0xff) with a value
+/// that would not keep it one.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn watch_w4(at: usize, value: u32) {
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+    static ON: AtomicU8 = AtomicU8::new(2);
+    static LOGGED: AtomicUsize = AtomicUsize::new(0);
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<usize>>> = std::sync::Mutex::new(None);
+    let on = match ON.load(Ordering::Relaxed) {
+        2 => {
+            let on = std::env::var("VICTORY_WATCH_W4").is_ok_and(|v| v == "1");
+            ON.store(u8::from(on), Ordering::Relaxed);
+            if on {
+                tracing::info!("watching the title's 4-byte GPU writes (VICTORY_WATCH_W4)");
+            }
+            on
+        }
+        v => v == 1,
+    };
+    if !on {
+        return;
+    }
+    let new = SEEN.lock().map(|mut s| s.get_or_insert_with(Default::default).insert(at)).unwrap_or(false);
+    if new && LOGGED.fetch_add(1, Ordering::Relaxed) < 4000 {
+        tracing::info!("4-byte GPU write to a new address {at:#x}: {value:#x} (VICTORY_WATCH_W4)");
+    }
+    if at % 8 == 4 {
+        // SAFETY: the 4 bytes before `at` are in the same title allocation as
+        // the write's own (the pair is 8-aligned), mapped and readable.
+        let (low, high) = unsafe { (((at - 4) as *const u32).read_volatile(), (at as *const u32).read_volatile()) };
+        if low != 0 && (1..=0xff).contains(&high) && value != high && !(1..=0xff).contains(&value) {
+            tracing::warn!(
+                "4-byte GPU write {value:#x} over the high half of what looks like a pointer at {:#x} ({:#x}) (VICTORY_WATCH_W4)",
+                at - 4,
+                (u64::from(high) << 32) | u64::from(low)
+            );
+        }
+    }
+}
+
 impl Written {
     /// Stores the low `bytes` (4 or 8) of the value at `at`.
     pub(crate) fn write(self, at: *mut u8, bytes: usize) {
@@ -884,6 +929,10 @@ impl Written {
         };
         #[cfg(all(windows, feature = "diagnostics"))]
         crate::timeline::told("written when its list had run", at as usize, value);
+        #[cfg(all(windows, feature = "diagnostics"))]
+        if bytes == 4 {
+            watch_w4(at as usize, value as u32);
+        }
         // SAFETY: the title names writable GPU memory (unified with ours).
         unsafe {
             if bytes == 4 {

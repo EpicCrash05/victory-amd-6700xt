@@ -539,8 +539,9 @@ const TARGETS: u64 = after(13);
 const CLEAR_RTV: u64 = after(14);
 const CLEAR_DSV: u64 = after(15);
 const COPY_TEXTURE: u64 = after(16);
+const CLEAR_UAV: u64 = after(17);
 /// The names of those above, from [`RESET`] on.
-const AFTER_NAMES: [&str; 17] = [
+const AFTER_NAMES: [&str; 18] = [
     "RESET",
     "CLOSE",
     "UPLOAD",
@@ -558,6 +559,7 @@ const AFTER_NAMES: [&str; 17] = [
     "CLEAR_RTV",
     "CLEAR_DSV",
     "COPY_TEXTURE",
+    "CLEAR_UAV",
 ];
 
 /// A call's name by its code in a stream.
@@ -744,6 +746,42 @@ extern "system" fn clear_dsv(
         &[bytes_of(view.as_ptr(), RECORD), bytes_of(rects, count as usize)],
     );
 }
+/// `ClearUnorderedAccessViewUint`/`Float`: the view's record as it is now
+/// (its slot may be written again), the four words, the rectangles.
+fn clear_uav(this: This, cpu: u64, values: *const [u32; 4], float: bool, count: u32, rects: *const Rect) {
+    if cpu == 0 || values.is_null() {
+        return;
+    }
+    let count = if rects.is_null() { 0 } else { count };
+    let view = record(cpu);
+    front(this).put_with(
+        CLEAR_UAV,
+        &[u64::from(count), u64::from(float)],
+        &[bytes_of(view.as_ptr(), RECORD), bytes_of(values, 1), bytes_of(rects, count as usize)],
+    );
+}
+extern "system" fn clear_uav_uint(
+    this: This,
+    _gpu: u64,
+    cpu: u64,
+    _resource: This,
+    values: *const [u32; 4],
+    count: u32,
+    rects: *const Rect,
+) {
+    clear_uav(this, cpu, values, false, count, rects);
+}
+extern "system" fn clear_uav_float(
+    this: This,
+    _gpu: u64,
+    cpu: u64,
+    _resource: This,
+    values: *const [u32; 4],
+    count: u32,
+    rects: *const Rect,
+) {
+    clear_uav(this, cpu, values, true, count, rects);
+}
 extern "system" fn copy_texture_region(
     this: This,
     dst: *const CopyLocation,
@@ -882,6 +920,17 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
                     at(w, 3 + RECORD, n),
                 );
             }
+            CLEAR_UAV => {
+                super::clear_uav(
+                    list,
+                    [0, w[2..].as_ptr() as u64],
+                    std::ptr::null(),
+                    at_or(w, 2 + RECORD),
+                    w[1] != 0,
+                    n as u32,
+                    at(w, 2 + RECORD + 2, n),
+                );
+            }
             COPY_TEXTURE => {
                 let step = size_of::<CopyLocation>().div_ceil(8);
                 let boxed = (w[1] >> 32) as usize;
@@ -963,7 +1012,7 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
     f
 }
 
-const MINE: [(usize, *const ()); 50] = [
+const MINE: [(usize, *const ()); 52] = [
     (9, list_close as *const ()),
     (10, list_reset as *const ()),
     (12, draw as *const ()),
@@ -999,6 +1048,8 @@ const MINE: [(usize, *const ()); 50] = [
     (50, targets as *const ()),
     (51, clear_dsv as *const ()),
     (52, clear_rtv as *const ()),
+    (53, clear_uav_uint as *const ()),
+    (54, clear_uav_float as *const ()),
     (59, execute_indirect as *const ()),
     (60, copy_memory as *const ()),
     (68, depth_bounds as *const ()),

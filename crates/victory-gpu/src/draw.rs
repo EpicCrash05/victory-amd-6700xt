@@ -398,7 +398,25 @@ pub(crate) fn buffer_barrier_skip() -> bool {
 
 /// Title barrier calls on buffers that only moved them from reads to reads, and of them the
 /// full waits left out ([`buffer_barrier_skip`]), since the last frame line.
-pub(crate) static READ_BARRIERS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// The title's unordered-view clears ([`State::clear_uav`]): asked, not made
+/// (no view, heap or slot), of buffers (left), of depth textures (left),
+/// done.
+pub(crate) static CLEAR_UAV: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// The line of [`CLEAR_UAV`], at the 1st, 16th, 256th... clear.
+fn clear_uav_line() {
+    let n = CLEAR_UAV[0].load(Ordering::Relaxed);
+    if n.is_power_of_two() && n.trailing_zeros() % 4 == 0 {
+        let c = CLEAR_UAV.each_ref().map(|c| c.load(Ordering::Relaxed));
+        tracing::info!(
+            "unordered view clears (VICTORY_CLEAR_UAV): {} asked, {} done, {} not made, {} of buffers and {} of depth \
+             textures left",
+            c[0], c[4], c[1], c[2], c[3]
+        );
+    }
+}
+
+pub(crate) static READ_BARRIERS:[AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 /// Whether the stage whose tables are walked now sets write marks for all
 /// its buffer stores (`crate::shadow::Shadow::gpu_writes`).
@@ -963,6 +981,20 @@ pub(crate) static HEAP_TEXTURES_FULL: AtomicU64 = AtomicU64::new(0);
 /// memory is looked at again, each counted from the look before.
 const RECHECK_FRAMES: [u64; 5] = [4, 12, 40, 120, 400];
 
+/// `VICTORY_RECHECK_EVERY=<frames>` (off unless set): a texture picked by
+/// index still unchanged after the last of [`RECHECK_FRAMES`] is looked at
+/// again every this many frames, where it was left as uploaded. A test of
+/// whether textures the title fills much later (stale or garbage texels,
+/// late detail) are the ones left behind.
+fn recheck_every() -> Option<u64> {
+    static EVERY: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let every = std::env::var("VICTORY_RECHECK_EVERY").ok()?.trim().parse::<u64>().ok().filter(|&n| n > 0)?;
+        tracing::info!(every, "textures picked by index are looked at again for the whole run (VICTORY_RECHECK_EVERY)");
+        Some(every)
+    })
+}
+
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
@@ -1266,7 +1298,7 @@ impl State {
         };
         // SAFETY: an open list.
         unsafe {
-            list.list
+            list.list.quiet()
                 .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY(host as i32))
         };
     }
@@ -1423,7 +1455,7 @@ impl State {
         let dsv = dsv.map(|(texture, record)| host.dsv(texture, record.depth_desc().as_ref()));
         // SAFETY: an open list; the views were just made.
         unsafe {
-            list.list.OMSetRenderTargets(
+            list.list.quiet().OMSetRenderTargets(
                 rtvs.len() as u32,
                 (!rtvs.is_empty()).then_some(rtvs.as_ptr()),
                 false,
@@ -1780,7 +1812,7 @@ impl State {
     /// The vertex buffers the input layout reads and the index buffer, brought
     /// up to date and set; false without an index buffer for an indexed draw.
     fn input_buffers(&mut self, list: &HostList, p: &HostPipeline, indexed: bool) -> bool {
-        let l = &list.list;
+        let l = list.list.quiet();
         // Vertex buffers the input layout reads.
         let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
         let mut count = 0;
@@ -1905,37 +1937,13 @@ impl State {
         .then_some(memo)
     }
 
-    fn bind_timed(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
-        let head = times::now();
-        let skip = bind_skip();
-        // As the bind begins: what [`BindMemo`] compares.
-        let (heaps_in, epoch_in) = (self.heaps, if skip { list.epoch() } else { 0 });
-        let tested_in = if !compute && self.depth_state == DEPTH_READ { self.depth } else { 0 };
-        let memo = if skip { self.memo_for(list, p, compute, tested_in) } else { None };
-        let mut stages_memo: Vec<StageMemo> = Vec::new();
-        let mut kept_stages = 0u64;
-        let l = &list.list;
-        // Textures picked by index, before anything asks for them.
-        self.early_textures(list, p, compute);
-        if crate::host::walls_trace() {
-            self.walls_census(p, compute);
-        }
-        // A list without a view heap: one of the title's for the views the
-        // host itself puts into heap slots.
-        if self.heaps[0] == 0
-            && p.stages.iter().any(|s| !s.root_uavs.is_empty() || !s.root_srvs.is_empty())
-            && let Some(heap) = crate::descriptor::lent_heap()
-        {
-            once!("a dispatch without a view heap that needs one gets the title's");
-            self.heaps[0] = heap;
-        }
-        // Heaps first: a root signature with directly indexed heaps must be
-        // set after them, with both a view heap and a sampler heap bound.
-        // (`VICTORY_FALLBACK_HEAPS=1`, codec-d/cool_fox 641835a4: a host
-        // heap of one slot for one the title did not set; else only those it
-        // set, as before.)
+    /// Sets the host heaps of the title heaps the list has, when they changed
+    /// (for draws, dispatches and clears that name heap slots).
+    fn set_host_heaps(&mut self, list: &HostList) {
+        let l = list.list.quiet();
         let fallback = crate::host::fallback_heaps();
-        if (fallback && !self.host_heaps_set) || self.host_heaps != self.heaps {
+        let samplers = fallback || crate::host::fallback_samplers();
+        if (samplers && !self.host_heaps_set) || self.host_heaps != self.heaps {
             let mut view_heap: Option<ID3D12DescriptorHeap> = None;
             let mut sampler_heap: Option<ID3D12DescriptorHeap> = None;
             for &h in &self.heaps {
@@ -1954,7 +1962,11 @@ impl State {
             if fallback && view_heap.is_none() {
                 view_heap = crate::host::host().and_then(|h| h.fallback_view_heap().cloned());
             }
-            if fallback && sampler_heap.is_none() {
+            // (A sampler heap of one slot where the title set none: the
+            // translated root signatures index samplers directly, and one
+            // set with no sampler heap is invalid, the debug layer's message
+            // 1419, hundreds a minute in play; `fallback_samplers`.)
+            if samplers && sampler_heap.is_none() {
                 sampler_heap = crate::host::host().and_then(|h| h.fallback_sampler_heap().cloned());
             }
             let mut heaps: Vec<Option<ID3D12DescriptorHeap>> = Vec::with_capacity(2);
@@ -1975,6 +1987,38 @@ impl State {
             self.host_roots = [0; 2];
             self.cache.heaps_changed();
         }
+    }
+
+    fn bind_timed(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        let head = times::now();
+        let skip = bind_skip();
+        // As the bind begins: what [`BindMemo`] compares.
+        let (heaps_in, epoch_in) = (self.heaps, if skip { list.epoch() } else { 0 });
+        let tested_in = if !compute && self.depth_state == DEPTH_READ { self.depth } else { 0 };
+        let memo = if skip { self.memo_for(list, p, compute, tested_in) } else { None };
+        let mut stages_memo: Vec<StageMemo> = Vec::new();
+        let mut kept_stages = 0u64;
+        let l = list.list.quiet();
+        // Textures picked by index, before anything asks for them.
+        self.early_textures(list, p, compute);
+        if crate::host::walls_trace() {
+            self.walls_census(p, compute);
+        }
+        // A list without a view heap: one of the title's for the views the
+        // host itself puts into heap slots.
+        if self.heaps[0] == 0
+            && p.stages.iter().any(|s| !s.root_uavs.is_empty() || !s.root_srvs.is_empty())
+            && let Some(heap) = crate::descriptor::lent_heap()
+        {
+            once!("a dispatch without a view heap that needs one gets the title's");
+            self.heaps[0] = heap;
+        }
+        // Heaps first: a root signature with directly indexed heaps must be
+        // set after them, with both a view heap and a sampler heap bound.
+        // (`VICTORY_FALLBACK_HEAPS=1`, codec-d/cool_fox 641835a4: a host
+        // heap of one slot for one the title did not set; else only those it
+        // set, as before.)
+        self.set_host_heaps(list);
         // The depth target a draw only tests, for the views of it that the
         // draw's shaders read (`readable`).
         let tested = if !compute && self.depth_state == DEPTH_READ {
@@ -2168,6 +2212,29 @@ impl State {
                             Some(gpu) => self.put_view(l, compute, crate::rootcache::Kind::Srv, param, gpu),
                             None => once!("a shader picks buffers from a view heap that is not set"),
                         }
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if srv && (victory_shader::emit::SLOT_TLAS_BASE..=victory_shader::emit::SLOT_TLAS_MAX).contains(&slot) {
+                        // Ours (`VICTORY_HW_RT=1`, ported from Darner): the
+                        // host structure of the console structure whose
+                        // address is in the buffer descriptor the title's
+                        // table holds there (an empty structure until it is
+                        // built: every ray misses).
+                        let console_va = t
+                            .host
+                            .ray_queries
+                            .tlas_srvs
+                            .iter()
+                            .find(|&&(s, _, _)| s == slot)
+                            .map_or(0, |&(_, table, dword)| self.view_address(compute, table, dword));
+                        let gpu = crate::hwrt::tlas_gpu_va(list, console_va);
+                        if gpu == 0 {
+                            once!(slot, "a ray query without hardware ray tracing on: the dispatch is dropped");
+                            return false;
+                        }
+                        // (`tlas_gpu_va` keeps the host structure on the list.)
+                        self.put_view(l, compute, crate::rootcache::Kind::Srv, param, gpu);
                         continue;
                     }
                     let tabled = srv && crate::pipeline::host::bounded_root_srvs();
@@ -2411,7 +2478,7 @@ impl State {
             if writes {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(a, len, self.pipeline);
-                s.gpu_writes(list, a, len);
+                s.shader_writes(list, a, len);
             }
         };
         if !crate::pipeline::host::bounded_root_srvs() {
@@ -3021,7 +3088,12 @@ impl State {
                         Some(wait) => {
                             host.texture_slot_recheck(index, write, frame + wait, (at, len), print, looks + 1, uploaded)
                         }
-                        None => host.texture_slot_done(index, write, None),
+                        // (`VICTORY_RECHECK_EVERY=<frames>`: past the schedule, looked
+                        // at again this often for the rest of the run, not left as is.)
+                        None => match recheck_every() {
+                            Some(every) => host.texture_slot_recheck(index, write, frame + every, (at, len), print, looks, uploaded),
+                            None => host.texture_slot_done(index, write, None),
+                        },
                     }
                     continue;
                 }
@@ -3342,6 +3414,52 @@ impl State {
         }
     }
 
+    /// `VICTORY_BVH_TARGETS=1` (diagnostics, off): a line for each opening
+    /// dispatch of a bottom-level batch (`b0fc38d3`) in every frame (at most
+    /// 60000): the frame, the batch's place, whether it ran, and its roots
+    /// (views with the buffer they fall in, the first constants). Whether
+    /// batches name new structures or rebuild seen ones (the every-32nd grid).
+    #[cfg(feature = "diagnostics")]
+    fn trace_targets(&self, groups: [u32; 3], ran: bool) {
+        use std::sync::OnceLock;
+        use std::fmt::Write;
+        static ON: OnceLock<bool> = OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("VICTORY_BVH_TARGETS").is_some_and(|v| v == "1")) {
+            return;
+        }
+        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else { return };
+        if !p.name.contains("b0fc38d36f25b863") {
+            return;
+        }
+        static LINES: AtomicU64 = AtomicU64::new(0);
+        static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+        static INDEX: AtomicU64 = AtomicU64::new(0);
+        if LINES.fetch_add(1, Ordering::Relaxed) >= 60000 {
+            return;
+        }
+        let frame = crate::frame::current();
+        if FRAME.swap(frame, Ordering::Relaxed) != frame {
+            INDEX.store(0, Ordering::Relaxed);
+        }
+        let index = INDEX.fetch_add(1, Ordering::Relaxed);
+        let [x, y, z] = groups;
+        let mut text = String::new();
+        for (slot, root) in self.compute.iter().enumerate() {
+            match root {
+                Root::None => {}
+                Root::Table(a) => { let _ = write!(text, " {slot}=t{a:#x}"); }
+                Root::Constants(v) => { let _ = write!(text, " {slot}=c{:x?}", &v[..v.len().min(16)]); }
+                Root::View(a) => {
+                    let _ = write!(text, " {slot}=v{a:#x}");
+                    if let Some((s, l)) = crate::shadow::extent(*a) {
+                        let _ = write!(text, "@{s:#x}+{l:#x}");
+                    }
+                }
+            }
+        }
+        tracing::info!("bvh targets frame={frame} batch={index} groups={x}x{y}x{z} ran={ran}{text}");
+    }
+
     /// For the frame listing, after a dropped dispatch's line: its group
     /// counts and the compute root arguments it was recorded with (root
     /// constants as hex dwords, root views with the title buffer they
@@ -3396,6 +3514,8 @@ impl State {
         let builder_off = crate::pipeline::is_builder(self.pipeline as This) && {
             let runs = crate::pipeline::builder_runs_at(self.pipeline as This);
             crate::pipeline::trace_builder(self.pipeline as This, "dispatch", [x, y, z], list as *const _ as usize, runs);
+            #[cfg(feature = "diagnostics")]
+            self.trace_targets([x, y, z], runs);
             !runs
         };
         if builder_off {
@@ -3454,9 +3574,14 @@ impl State {
             }
             if let Some((param, word)) = compute_word(p, victory_shader::emit::USER_DISPATCH_THREADS_X) {
                 // SAFETY: an open list; the root signature has the word.
-                unsafe { list.list.SetComputeRoot32BitConstant(param, threads[0], word) };
+                unsafe { list.list.quiet().SetComputeRoot32BitConstant(param, threads[0], word) };
                 self.cache.constant_set(true, param);
             }
+        }
+        if crate::hwrt::requested()
+            && let Some(s) = p.stages.first()
+        {
+            crate::hwrt::note_dispatch(&s.translated().host.ray_queries);
         }
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
@@ -4530,7 +4655,7 @@ impl State {
                 StrideInBytes: v.stride,
             };
             // SAFETY: an open list; the view names live scratch memory.
-            unsafe { list.list.IASetVertexBuffers(slot, Some(&[view])) };
+            unsafe { list.list.quiet().IASetVertexBuffers(slot, Some(&[view])) };
         }
         true
     }
@@ -4607,6 +4732,86 @@ impl State {
             self.quiet = false;
             self.light_probe(list, p, false);
         }
+    }
+
+    /// The title's `ClearUnorderedAccessViewUint`/`Float` of the view at its
+    /// handle `cpu` (or `gpu`), to `values` (four words, either kind), in the
+    /// rectangles given (none: all of it). Textures only for now; buffer
+    /// views and those of depth textures are counted and left
+    /// ([`CLEAR_UAV`]). Before 2026-12-04 these calls were not implemented
+    /// and nothing was cleared: the title's FidelityFX upscaler makes them.
+    pub(crate) fn clear_uav(
+        &mut self,
+        list: &HostList,
+        handles: [u64; 2],
+        values: [u32; 4],
+        float: bool,
+        rects: Option<&[RECT]>,
+    ) {
+        CLEAR_UAV[0].fetch_add(1, Ordering::Relaxed);
+        self.clear_uav_made(list, handles, values, float, rects);
+        clear_uav_line();
+    }
+
+    fn clear_uav_made(
+        &mut self,
+        list: &HostList,
+        handles: [u64; 2],
+        values: [u32; 4],
+        float: bool,
+        rects: Option<&[RECT]>,
+    ) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(view)= crate::descriptor::view(handles[1]).or_else(|| crate::descriptor::view(handles[0])) else {
+            CLEAR_UAV[1].fetch_add(1, Relaxed);
+            return;
+        };
+        let View::Unordered(resource, _, _) = view else {
+            CLEAR_UAV[1].fetch_add(1, Relaxed);
+            return;
+        };
+        let resource = resource as This;
+        if crate::resource::host_resource(resource).is_none() {
+            CLEAR_UAV[2].fetch_add(1, Relaxed);
+            return;
+        }
+        if crate::resource::depth_and_unordered(resource) {
+            CLEAR_UAV[3].fetch_add(1, Relaxed);
+            return;
+        }
+        self.set_host_heaps(list);
+        let heap = match self.heaps[0] {
+            0 => None,
+            h => Some(crate::descriptor::heap(h as This)),
+        };
+        let Some((heap, host)) = heap.and_then(|h| Some((h, h.host()?))) else {
+            CLEAR_UAV[1].fetch_add(1, Relaxed);
+            return;
+        };
+        let Some((index, held)) = host.dynamic_in(&mut self.slot_chunks, 1) else {
+            CLEAR_UAV[1].fetch_add(1, Relaxed);
+            return;
+        };
+        self.dynamic.extend(held.map(|(at, k)| (std::ptr::from_ref(heap) as usize, at, k)));
+        let Some((gpu, cpu, texture)) = host.clear_view_at(index, &view) else {
+            CLEAR_UAV[1].fetch_add(1, Relaxed);
+            return;
+        };
+        list.keep(&texture);
+        const UNORDERED_ACCESS: u32 = 0x8;
+        crate::list::ensure_state(list, resource, UNORDERED_ACCESS);
+        // SAFETY: an open list with the slot's heap set; `cpu` is this
+        // thread's slot of a heap the card does not see, made just now.
+        unsafe {
+            if float {
+                let f = values.map(f32::from_bits);
+                list.list.ClearUnorderedAccessViewFloat(gpu, cpu, &texture, &f, rects.unwrap_or(&[]));
+            } else {
+                list.list.ClearUnorderedAccessViewUint(gpu, cpu, &texture, &values, rects.unwrap_or(&[]));
+            }
+        }
+        self.wrote();
+        CLEAR_UAV[4].fetch_add(1, Relaxed);
     }
 
     /// A copy, clear or resolve was recorded ([`quiet_waits`]).
@@ -5174,7 +5379,7 @@ fn readable_timed(list: &HostList, kind: ResourceType, view: &View, timed: u64) 
             if STORES.get() || !write_skip() {
                 #[cfg(feature = "diagnostics")]
                 crate::host::wide_write(address, len, 0);
-                shadow.gpu_writes(list, address, len);
+                shadow.shader_writes(list, address, len);
             } else {
                 #[cfg(feature = "diagnostics")]
                 {
@@ -5408,24 +5613,24 @@ const QUAD_STRIP: u32 = 20;
 /// Fixed-function state, straight onto the host list.
 pub(crate) fn viewports(list: &HostList, viewports: &[D3D12_VIEWPORT]) {
     // SAFETY: an open list.
-    unsafe { list.list.RSSetViewports(viewports) };
+    unsafe { list.list.quiet().RSSetViewports(viewports) };
 }
 
 pub(crate) fn scissors(list: &HostList, rects: &[RECT]) {
     // SAFETY: an open list.
-    unsafe { list.list.RSSetScissorRects(rects) };
+    unsafe { list.list.quiet().RSSetScissorRects(rects) };
 }
 
 pub(crate) fn blend_factor(list: &HostList, factor: Option<&[f32; 4]>) {
     // SAFETY: an open list.
-    unsafe { list.list.OMSetBlendFactor(factor) };
+    unsafe { list.list.quiet().OMSetBlendFactor(factor) };
 }
 
 pub(crate) fn stencil_ref(list: &HostList, reference: u32) {
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || format!("STENCIL REF {reference:#x}"));
     // SAFETY: an open list.
-    unsafe { list.list.OMSetStencilRef(reference) };
+    unsafe { list.list.quiet().OMSetStencilRef(reference) };
 }
 
 pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
@@ -5434,7 +5639,7 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
         format!("DEPTH BOUNDS {min}..{max}")
     });
     if crate::host::host().is_some_and(|h| h.depth_bounds())
-        && let Ok(l1) = list.list.cast::<ID3D12GraphicsCommandList1>()
+        && let Ok(l1) = list.list.quiet().cast::<ID3D12GraphicsCommandList1>()
     {
         // SAFETY: an open list on a device that supports depth bounds.
         unsafe { l1.OMSetDepthBounds(min, max) };

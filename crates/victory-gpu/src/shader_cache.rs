@@ -129,6 +129,7 @@ fn build() -> [u8; 32] {
             "VICTORY_BVH_FAST",
             "VICTORY_SMEM_UNIFORM",
             "VICTORY_WIDE_ALL",
+            "VICTORY_WAVE32_RELAX",
             "VICTORY_EARLY_DEPTH",
             "VICTORY_WRITE_MARKS",
             "VICTORY_WRITE_MARKS_EMIT",
@@ -155,6 +156,30 @@ fn build() -> [u8; 32] {
         // Title memory by address through one buffer (`one.rs`). Only when on, as above.
         if victory_shader::emit::memory_one() {
             bytes.extend_from_slice(b"VICTORY_MEMORY_ONE=1");
+        }
+        // Hardware ray tracing: traversal loops lifted to `RayQuery`, the rest
+        // missing (`VICTORY_HW_RT=1`). Only when on, as above.
+        if victory_shader::emit::hw_rt() {
+            bytes.extend_from_slice(b"VICTORY_HW_RT=1");
+            if !victory_shader::emit::hw_rt_lift() {
+                bytes.extend_from_slice(b"VICTORY_HW_RT_LIFT=0");
+            }
+            let filter = victory_shader::emit::lift_filter();
+            if !filter.is_empty() {
+                bytes.extend_from_slice(b"VICTORY_HW_RT_LIFT_FILTER=");
+                bytes.extend_from_slice(filter.as_bytes());
+            }
+            let tmin = victory_shader::emit::hw_rt_tmin();
+            if tmin > 0.0 {
+                bytes.extend_from_slice(b"VICTORY_HW_RT_TMIN=");
+                bytes.extend_from_slice(&tmin.to_bits().to_le_bytes());
+            }
+            match victory_shader::emit::hw_rt_synth() {
+                1 => bytes.extend_from_slice(b"VICTORY_HW_RT_SYNTH=flip"),
+                2 => bytes.extend_from_slice(b"VICTORY_HW_RT_SYNTH=up"),
+                3 => bytes.extend_from_slice(b"VICTORY_HW_RT_SYNTH=0"),
+                _ => {}
+            }
         }
         bytes
     });
@@ -395,8 +420,21 @@ fn encode(s: &HostShader, source: &str) -> Vec<u8> {
         }
     }
     // (Last, and only when set: entries made before it read as unset.)
-    if s.unmarked_writes {
-        word(&mut out, 1);
+    let q = &s.ray_queries;
+    let rq = *q != victory_shader::emit::RayQueries::default();
+    if s.unmarked_writes || rq {
+        word(&mut out, u32::from(s.unmarked_writes));
+    }
+    // Then the lifted ray queries (`VICTORY_HW_RT`), only when there are any.
+    if rq {
+        word(&mut out, q.tlas_srvs.len() as u32);
+        for &(slot, table, dword) in &q.tlas_srvs {
+            word(&mut out, u32::from(slot));
+            word(&mut out, u32::from(table));
+            word(&mut out, dword);
+        }
+        word(&mut out, u32::from(q.found[0]) | u32::from(q.found[1]) << 16);
+        word(&mut out, u32::from(q.lifted[0]) | u32::from(q.lifted[1]) << 16);
     }
     out
 }
@@ -469,6 +507,20 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
         });
     }
     let unmarked_writes = if r.0.len() >= 4 { r.word()? != 0 } else { false };
+    let mut ray_queries = victory_shader::emit::RayQueries::default();
+    if r.0.len() >= 4 {
+        let n = r.word()? as usize;
+        for _ in 0..n.min(16) {
+            let slot = u8::try_from(r.word()?).ok()?;
+            let table = u8::try_from(r.word()?).ok()?;
+            let dword = r.word()?;
+            ray_queries.tlas_srvs.push((slot, table, dword));
+        }
+        let found = r.word()?;
+        let lifted = r.word()?;
+        ray_queries.found = [found as u16, (found >> 16) as u16];
+        ray_queries.lifted = [lifted as u16, (lifted >> 16) as u16];
+    }
     r.0.is_empty().then_some((
         HostShader {
         stage,
@@ -481,6 +533,7 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
         root_uavs,
         root_indexed_views,
         unmarked_writes,
+        ray_queries,
         },
         made_by,
     ))

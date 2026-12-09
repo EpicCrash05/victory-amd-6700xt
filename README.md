@@ -195,6 +195,35 @@ One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
 
+### 2026-12-08 (last updated 22:23 US Eastern)
+
+- **Hardware ray tracing on Series X: about 12.0 to about 14.6 fps on the downtown route (+21%).** The title's
+  ray-tracing structures can now be built by the card's own ray-tracing hardware (DXR 1.1), and the title's
+  structure walks in its shaders become hardware ray queries. Ported from Darner's hardware RT, with fixes
+  from ReVIctory. It is off unless `VICTORY_HW_RT=1` is set; the mix that fits a 12 GB card is:
+
+  `VICTORY_HW_RT=1;VICTORY_BVH_BUILDER=0;VICTORY_HW_RT_OVERLAP=1;VICTORY_HW_RT_BLAS_BUDGET_MB=640;VICTORY_HW_RT_COMPACT=1;VICTORY_HW_RT_NO_UPDATE=1;VICTORY_POOL_FULLEST=1;VICTORY_POOL_BLOCK_MB=32;VICTORY_HW_RT_MESHLET_CACHE=0`
+
+  Seven-minute runs on the benchmark route (Series X with ray tracing), minutes 4 to 7, three per setup,
+  interleaved, no crashes:
+
+  | Setting | fps | lowest 5% of samples |
+  |---|---|---|
+  | default | 12.02 | 5.4 to 8.7 |
+  | hardware RT mix | 14.60 | 7.6 to 9.8 |
+
+  A 15-minute run of the mix held, with card memory flat at 11.1 to 11.5 GB.
+- **The picture with hardware RT matches the default.** Two switches darkened it and are left out of the mix:
+  - the decoded meshlet index cache made surfaces black (`VICTORY_HW_RT_MESHLET_CACHE=0` turns it off, at no
+    cost);
+  - hooking the title's structure free function (`VICTORY_HW_RT_FREE_HOOK`) blacked out buildings for about
+    90 s after loading, even when the hook did nothing.
+- Fixed: the small-buffer pool made 64 MiB heaps while using only part of each (PC memory), and the benchmark
+  route no longer moves a car the game has removed.
+- Off by default and only for testing: Series X timing probes, a read-only GPU memory path, and new hardware
+  RT diagnostics.
+- Playing still runs with all logging off.
+
 ### 2026-12-07 (last updated 14:59 US Eastern)
 
 - **Ray tracing on Series S: about 22.8 to about 23.8 fps on the downtown route, and far fewer hitches.** The

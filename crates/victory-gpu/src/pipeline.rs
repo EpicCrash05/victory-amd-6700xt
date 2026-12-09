@@ -242,6 +242,8 @@ fn translate(container: &[u8]) -> Result<Translated, String> {
         .map(|p| p.used)
         .unwrap_or_default();
     let tables = crate::draw::TablePlan::new(&used, &host.root_indexed_views);
+    #[cfg(windows)]
+    crate::hwrt::note_program(container, &host.ray_queries);
     Ok(Translated {
         host,
         threads,
@@ -351,6 +353,8 @@ pub(crate) fn skips_rt_skin(this: This) -> bool {
     if *ON.get_or_init(|| {
         std::env::var_os("VICTORY_BVH_BUILDER").is_none_or(|v| v != "1")
             && std::env::var_os("VICTORY_RT_SKIN").is_none_or(|v| v != "1")
+            // (Hardware ray tracing builds from the skinned poses.)
+            && !crate::hwrt::requested()
     }) {
         return true;
     }
@@ -410,6 +414,8 @@ pub(crate) fn builder_built() -> bool {
         let b = BUILDER.lock().unwrap_or_else(|e| e.into_inner());
         b.whole && b.off != b.pipelines.len()
     } || builder_runs()
+        // Hardware ray tracing (`VICTORY_HW_RT=1`) builds the structures.
+        || crate::hwrt::active()
 }
 
 /// `VICTORY_BVH_BUILD_EVERY=<n>` (unset or 1: every frame): the structure
@@ -533,16 +539,16 @@ fn top_level_segment(this: This) -> bool {
 #[cfg(windows)]
 pub(crate) fn builder_runs_at(this: This) -> bool {
     let top = top_level_every_frame() && top_level_segment(this);
+    let burst = burst_from().is_some_and(|k| burst_batch(this, k));
     let prep = keep_prep() && host_pipeline(this).is_some_and(|p| p.name.contains("b0fc38d36f25b863"));
-    builder_runs_with(top || prep)
+    builder_runs_with(top || burst || prep)
 }
 
-/// `VICTORY_BVH_KEEP_PREP=1` (on in `play-amd.ps1` with ray tracing): the
-/// title's `b0fc38d3` dispatches run in every frame, left out or not. They
-/// come in about one frame in three, each with arguments of its own, and
-/// take in newly streamed structures; left out, they are never sent again
-/// (a screen-door grid where new things stream in). Only that one stage
-/// runs: the per-frame stages after it keep the builder's rate.
+/// `VICTORY_BVH_KEEP_PREP=1` (off until measured): the title's `b0fc38d3`
+/// dispatches run in every frame, left out or not. They come in about one
+/// frame in three, each with arguments of its own (trace tg1), and are taken
+/// to take in new structures; left out, they are never sent again. Only that
+/// one stage runs: the per-frame stages after it keep the builder's rate.
 #[cfg(windows)]
 fn keep_prep() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -553,6 +559,49 @@ fn keep_prep() -> bool {
         }
         on
     })
+}
+
+/// `VICTORY_BVH_BURST=<k>` (off until measured): in a frame the builder is
+/// left out of ([`build_every`]), the title's bottom-level batches from the
+/// k-th on (counted from 0) run all the same. A frame sends 1 to 11 batches
+/// (trace bl2), each opening with `b0fc38d3`; the many-batch frames are where
+/// new things stream in, and left out they keep no bottom level until the
+/// next built frame (a screen-door grid where the camera turns, every 32nd).
+#[cfg(windows)]
+fn burst_from() -> Option<u64> {
+    static K: OnceLock<Option<u64>> = OnceLock::new();
+    *K.get_or_init(|| {
+        let k = std::env::var("VICTORY_BVH_BURST").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        if let Some(k) = k {
+            tracing::info!(from = k, "bottom-level batches from the k-th of a frame run in every frame (VICTORY_BVH_BURST)");
+        }
+        k
+    })
+}
+
+/// Whether builder dispatch `this` is in a bottom-level batch at or past the
+/// `k`-th of this frame ([`burst_from`]). Follows the stream, once a dispatch.
+#[cfg(windows)]
+fn burst_batch(this: This, k: u64) -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    static IN: AtomicBool = AtomicBool::new(false);
+    let Some(name) = host_pipeline(this).map(|p| p.name.clone()) else {
+        return false;
+    };
+    let frame = crate::frame::current();
+    if FRAME.swap(frame, Ordering::Relaxed) != frame {
+        BATCHES.store(0, Ordering::Relaxed);
+        IN.store(false, Ordering::Relaxed);
+    }
+    if name.contains("b0fc38d36f25b863") {
+        let index = BATCHES.fetch_add(1, Ordering::Relaxed);
+        IN.store(index >= k, Ordering::Relaxed);
+    } else if name.contains("f94e5d8bf4e1cf05") {
+        IN.store(false, Ordering::Relaxed);
+    }
+    IN.load(Ordering::Relaxed)
 }
 
 /// Whether the builder runs in this frame ([`build_every`]).

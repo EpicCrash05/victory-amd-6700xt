@@ -1011,6 +1011,23 @@ fn fresh_first() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_FRESH_FIRST").is_some_and(|v| v == "1"))
 }
 
+/// Whether the texture pass serves the second looks at slots it uploaded
+/// whole (a fingerprint check for a title that fills a texture after it
+/// wrote the view) after every other due slot, with at least a sixteenth of
+/// the pass kept for them (`VICTORY_QUEUE_RECHECKS_LAST=1`; off: they count
+/// as slots looked at before, which go first). The queue line's "waiting
+/// for their memory" counted them too. After MahanYTT/VIctory-MA 4b1b04ef
+/// (8,700-10,300 such rechecks starved fresh street mips while driving).
+fn rechecks_last() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_QUEUE_RECHECKS_LAST").is_some_and(|v| v == "1"))
+}
+
+/// For the queue line: slots waiting for a second look after a whole
+/// upload ([`TextureQueue::recheck`]), and how many of them are due.
+pub(crate) static QUEUE_RECHECKS: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
 /// The queue of title slots whose texture view waits to be brought up to
 /// date for shaders that pick textures by index: which are due, and in
 /// which order (no host heap needed, so it is tested without one).
@@ -1132,6 +1149,36 @@ impl TextureQueue {
             due[usize::from(w.looks == 0 && w.mapped == 0)].push((index, w.write));
         }
         due
+    }
+
+    /// [`TextureQueue::all_due`], with the slots waiting for a second look
+    /// after a whole upload apart when [`rechecks_last`] is on.
+    fn all_due_split(&self, frame: u64) -> (Due, Vec<(u32, u64)>) {
+        if !rechecks_last() {
+            return (self.all_due(frame), Vec::new());
+        }
+        let (mut due, mut rechecks) = (Due::default(), Vec::new());
+        for (&index, w) in self.slots.iter().filter(|(_, w)| w.due <= frame) {
+            if w.checked.2 != 0 {
+                rechecks.push((index, w.write));
+            } else {
+                due[usize::from(w.looks == 0 && w.mapped == 0)].push((index, w.write));
+            }
+        }
+        (due, rechecks)
+    }
+
+    /// [`TextureQueue::in_order`] and then the rechecks, newest write
+    /// first, in what is left of the pass and at least a sixteenth of it.
+    fn in_order_rechecks_last(due: Due, rechecks: Vec<(u32, u64)>, max: usize) -> Vec<(u32, u64)> {
+        if rechecks.is_empty() {
+            return Self::in_order(due, max);
+        }
+        let kept = (max / 16).min(rechecks.len());
+        let mut ordered = Self::in_order(due, max - kept);
+        let room = max - ordered.len();
+        ordered.extend(Self::in_order_plain([rechecks, Vec::new()], room));
+        ordered
     }
 
     /// Order only the entries that fit in this pass. With
@@ -1298,7 +1345,12 @@ impl TextureQueue {
     /// part; and the frames the oldest due one has waited since its write.
     fn census(&self, frame: u64) -> [u64; 5] {
         let mut c = [self.slots.len() as u64, 0, 0, 0, 0];
+        let mut rechecks = [0u64; 2];
         for w in self.slots.values() {
+            if w.checked.2 != 0 {
+                rechecks[0] += 1;
+                rechecks[1] += u64::from(w.due <= frame);
+            }
             if w.mapped > 0 {
                 c[3] += 1;
             } else if w.looks > 0 {
@@ -1308,6 +1360,9 @@ impl TextureQueue {
                 c[1] += 1;
                 c[4] = c[4].max(frame.saturating_sub(w.written));
             }
+        }
+        for (stat, n) in QUEUE_RECHECKS.iter().zip(rechecks) {
+            stat.store(n, std::sync::atomic::Ordering::Relaxed);
         }
         c
     }
@@ -2141,9 +2196,10 @@ impl HostHeap {
     pub(crate) fn texture_slots_due(&self, frame: u64, max: usize) -> (Vec<(u32, u64)>, [u64; 5]) {
         let (due, census) = {
             let textures = self.textures.lock().unwrap_or_else(|e| e.into_inner());
-            (if max == 0 { Due::default() } else { textures.all_due(frame) }, textures.census(frame))
+            (if max == 0 { (Due::default(), Vec::new()) } else { textures.all_due_split(frame) }, textures.census(frame))
         };
-        (TextureQueue::in_order(due, max), census)
+        let (due, rechecks) = due;
+        (TextureQueue::in_order_rechecks_last(due, rechecks, max), census)
     }
 
     /// A number that changes when a slot is written or made due anew, and
@@ -2562,7 +2618,7 @@ impl HostHeap {
             let old = view_at(shown as u32, (shown >> 32) as u32);
             let kept = old.is_some_and(|old| match kin(&old, &view) {
                 Kin::Same => true,
-                kin => crate::resource::room_lately() && kin.kept(keep_shown()),
+                kin => (keep_any_room() || crate::resource::room_lately()) && kin.kept(keep_shown()),
             });
             if shown == 0 || !kept {
                 #[cfg(feature = "diagnostics")]
@@ -3317,6 +3373,25 @@ impl HostHeap {
         }
     }
 
+    /// Makes slot `index` (a dynamic one) the title's unordered access view
+    /// `view`, for `ClearUnorderedAccessView*`: the slot's shader-visible
+    /// handle, the same view in this thread's slot of a heap the card does
+    /// not see (good until this thread makes another view), and the host
+    /// resource. None when the view cannot be made, or views are made in
+    /// place (`VICTORY_VIEW_COPY=0`: no such slot).
+    pub(crate) fn clear_view_at(
+        &self,
+        index: u32,
+        view: &View,
+    ) -> Option<(D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource)> {
+        let staged = staged(self.sampler, 0)?;
+        let resource = make(view, staged)??;
+        self.put(index);
+        self.clear_twin(index);
+        self.keep(index, Some(resource.clone()));
+        Some((self.gpu_handle(index), staged, resource))
+    }
+
     /// Makes slot `index` (a dynamic one) a constant buffer view of host
     /// memory, `size` bytes at `gpu` of `buffer`, which the slot holds.
     ///
@@ -3631,7 +3706,7 @@ impl HostHeap {
                 // ([`keep_shown`]): black, then grey for a frame or two is
                 // what popped.
                 if is_texture_view(&old) {
-                    let kept = crate::resource::room_lately() && kin.kept(keep_shown());
+                    let kept = (keep_any_room() || crate::resource::room_lately()) && kin.kept(keep_shown());
                     rewritten(kin, kept);
                     if kept {
                         drop(held);
@@ -3661,7 +3736,7 @@ impl HostHeap {
                 let old = view_at(shown as u32, (shown >> 32) as u32);
                 let kept = old.is_some_and(|old| match kin(&old, &view) {
                     Kin::Same => true,
-                    kin => crate::resource::room_lately() && kin.kept(keep_shown()),
+                    kin => (keep_any_room() || crate::resource::room_lately()) && kin.kept(keep_shown()),
                 });
                 if shown == 0 || !kept {
                     #[cfg(feature = "diagnostics")]
@@ -4909,6 +4984,8 @@ fn make_twinned(
                         "placed unordered texture view not mirrored (null: writes through it are lost): resource {resource:?}, view {:?}",
                         &desc[..10]
                     );
+                    // (Every word of the view, the console fields too: where the texture's memory is.)
+                    tracing::info!(words = ?desc, "placed unordered texture view, all its words");
                 }
                 return None;
             }
@@ -5053,6 +5130,22 @@ fn kin(old: &View, new: &View) -> Kin {
         (a, b) if a == b => Kin::Other,
         _ => Kin::None,
     }
+}
+
+/// Whether a waiting slot keeps the texture it shows even when the texture
+/// line is near the budget (`VICTORY_KEEP_SHOWN_ANY_ROOM=1`, off by default).
+/// Off, it keeps it only while `room_lately()` holds, and near the budget most
+/// waiting slots show the neutral texture for a frame or two (gray flicker).
+/// From VIctory-xmem #503 (YaBulochka).
+fn keep_any_room() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_KEEP_SHOWN_ANY_ROOM").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("waiting slots keep the texture they show whatever the room (VICTORY_KEEP_SHOWN_ANY_ROOM)");
+        }
+        on
+    })
 }
 
 /// Whether a slot that is written with a view of another texture goes on
@@ -6397,6 +6490,21 @@ mod tests {
         spans.forget(4);
         spans.forget(7);
         assert!(spans.by_start.is_empty() && spans.by_slot.is_empty());
+    }
+
+    #[test]
+    fn rechecks_go_after_fresh_and_retries_with_a_sixteenth_kept() {
+        let r: Vec<(u32, u64)> = (100..140).map(|i| (i, u64::from(i))).collect();
+        let fresh: Vec<(u32, u64)> = (0..40).map(|i| (i, u64::from(i))).collect();
+        let retry = vec![(200, 1)];
+        let got = TextureQueue::in_order_rechecks_last([retry, fresh], r, 32);
+        assert_eq!(got.len(), 32);
+        assert_eq!(got[0].0, 200, "a retry still goes first");
+        let rechecks = got.iter().filter(|e| (100..140).contains(&e.0)).count();
+        assert_eq!(rechecks, 2, "a sixteenth of the pass is kept for rechecks");
+        assert!(got[30..].iter().all(|e| (100..140).contains(&e.0)), "rechecks come last");
+        let few = TextureQueue::in_order_rechecks_last([Vec::new(), vec![(1, 1)]], vec![(9, 9), (8, 8)], 32);
+        assert_eq!(few, vec![(1, 1), (9, 9), (8, 8)]);
     }
 
     /// Memory the runtime maps under a slot's texture makes the slot due

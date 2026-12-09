@@ -88,8 +88,25 @@ const PAGE: u64 = 1 << 16;
 const ARENA: u64 = 64 << 20;
 /// What is compared at a time.
 const PIECE: usize = 4096;
-/// Pages held, at most (3 GiB).
-const MOST: usize = 3 << 14;
+/// Pages held, at most (3 GiB unless `VICTORY_RT_PAGES_MB` says otherwise,
+/// 1,024 to 16,384). Past it a page a shader touches reads zeros for the
+/// rest of the run. 2026-12-04 (RX 6700 XT, Series S, ray tracing, the user
+/// driving): 1.2 GB held at one minute, 2.6 at four, all 3 GB at eight; from
+/// then on 80 pages a frame were turned down, and the user's headlights and
+/// street lights cut out (as did textures going black over long play).
+fn most() -> usize {
+    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        let mb = std::env::var("VICTORY_RT_PAGES_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb.clamp(1024, 16384));
+        if let Some(mb) = mb {
+            tracing::info!(mb, "title memory by address: pages held, at most (VICTORY_RT_PAGES_MB)");
+        }
+        (mb.unwrap_or(3072) << 20) as usize / PAGE as usize
+    })
+}
 /// Pages of title memory with small title buffers in them, at most.
 const WINDOWS: usize = 512;
 /// The biggest packed structure taken for one.
@@ -110,6 +127,17 @@ const BACK: u64 = 256 << 10;
 /// pages there are in the first seconds (run light-4).
 const FAULTS: usize = 128;
 const FAULTS_ALL: usize = 2048;
+
+/// Pages a second the cap on faults in all refills by
+/// (`VICTORY_RT_FAULT_REFILL`, off unless set).
+fn fault_refill() -> Option<usize> {
+    static REFILL: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *REFILL.get_or_init(|| {
+        let n = std::env::var("VICTORY_RT_FAULT_REFILL").ok()?.trim().parse::<usize>().ok().filter(|&n| n > 0)?;
+        tracing::info!(n, "title memory by address: the cap on pages taken from faults refills by this many a second (VICTORY_RT_FAULT_REFILL)");
+        Some(n)
+    })
+}
 /// Frames over which every page is looked at once.
 const SWEEP: usize = 128;
 
@@ -175,6 +203,8 @@ struct Memory {
     open: std::collections::HashSet<usize>,
     /// Pages taken from faults.
     faulted: usize,
+    /// When the cap on faults was last refilled (ms).
+    refilled_at: u64,
     /// Per host view heap (by address): the first slot of its run, and how
     /// many copies have their view there.
     heaps: HashMap<usize, (u32, u32)>,
@@ -254,6 +284,7 @@ impl Memory {
             free: Vec::new(),
             open: Default::default(),
             faulted: 0,
+            refilled_at: 0,
             heaps: HashMap::new(),
             frame: u64::MAX,
             refused: Default::default(),
@@ -389,9 +420,9 @@ impl Memory {
             }
             return false;
         }
-        if self.pages.len() >= MOST {
+        if self.pages.len() >= most() {
             static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(MOST, "title memory by address: no more pages are taken; others read zeros"));
+            ONCE.call_once(|| tracing::warn!(most = most(), "title memory by address: no more pages are taken; others read zeros"));
             return false;
         }
         if let Some((copy, at)) = self.free.pop() {
@@ -694,6 +725,18 @@ impl Memory {
             return;
         }
         pages.sort_unstable();
+        // The cap in all refills by `VICTORY_RT_FAULT_REFILL` pages a second
+        // (off unless set): with none, 2,048 were taken within three minutes
+        // of driving (2026-12-04) and every later fault read zeros for the
+        // rest of the run (headlights and street lights cut out).
+        if let Some(refill) = fault_refill() {
+            let now = crate::host::now_ms();
+            let since = now.saturating_sub(self.refilled_at);
+            if since >= 1000 {
+                self.faulted = self.faulted.saturating_sub((refill as u64 * since / 1000) as usize);
+                self.refilled_at = now;
+            }
+        }
         let mut made = 0;
         for &page in &pages {
             if made < FAULTS && self.faulted < FAULTS_ALL && self.copy_of(page).is_none() && self.map(page) {
@@ -754,7 +797,7 @@ impl Memory {
                 && !self.pages.contains_key(&page)
             {
                 self.copies[k].refresh(list, at, n);
-                self.copies[k].gpu_writes(list, at, n);
+                self.copies[k].shader_writes(list, at, n);
                 self.stats.back += 1;
             }
             at += n;
@@ -951,7 +994,7 @@ pub(crate) fn ready(
     if builds && sizes_wait() && asks_size(written, constants, threads) {
         list.first_use(SIZES);
     }
-    while builds && m.free.len() < SPARE && m.pages.len() + m.free.len() < MOST && m.another() {}
+    while builds && m.free.len() < SPARE && m.pages.len() + m.free.len() < most() && m.another() {}
     m.stats.uses[usize::from(builds)] += 1;
     // Once per list and page named: the builder dispatches hundreds of times
     // a frame with the same arguments.

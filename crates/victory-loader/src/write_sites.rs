@@ -288,8 +288,24 @@ pub unsafe fn apply_asked(name: &str, base: usize, size: usize) {
     let Some(file) = std::env::var_os("VICTORY_WRITE_SITES") else {
         return;
     };
-    let Ok(list) = std::fs::read_to_string(Path::new(&file)) else {
-        return;
+    // `auto`: no file; the retail build's two stores of its "drawn this frame" flags
+    // (b99f876b74d4a77f, image offsets 0x4e9d2ae and 0x4e9d821), after borntofrag34
+    // VIctory-AMD-Linux 227951ca1, which measured guard faults 310 -> 145 a frame and the frame
+    // -1.73 ms in town. On another build nothing (and a place that is not such a write is left
+    // alone in any case).
+    let list = if file == "auto" {
+        if !name.to_ascii_lowercase().contains("b99f876b74d4a77f") {
+            tracing::info!(image = name, "VICTORY_WRITE_SITES=auto: no places known for this build");
+            return;
+        }
+        format!("{name} 4e9d2ae
+{name} 4e9d821
+")
+    } else {
+        let Ok(list) = std::fs::read_to_string(Path::new(&file)) else {
+            return;
+        };
+        list
     };
     // SAFETY: by the caller.
     let places = unsafe { apply(name, base, size, &list) };

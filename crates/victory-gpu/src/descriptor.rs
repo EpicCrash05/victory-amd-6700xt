@@ -757,6 +757,19 @@ pub(crate) fn sync_line(frames: f64) {
             made as f64 / frames
         );
     }
+    let empty = crate::host::EMPTY_LISTS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let seen = [0, 1, 2].map(|i| crate::host::EMPTY_SEEN[i].swap(0, std::sync::atomic::Ordering::Relaxed));
+    if seen[0] > 0 {
+        tracing::info!(
+            "title lists asked per frame (VICTORY_SKIP_EMPTY_LISTS=1): {:.1}, {:.1} untouched, {:.1} never marked",
+            seen[0] as f64 / frames,
+            seen[1] as f64 / frames,
+            seen[2] as f64 / frames
+        );
+    }
+    if empty > 0 {
+        tracing::info!("title lists left out per frame with nothing for the card (VICTORY_SKIP_EMPTY_LISTS=1): {:.1}", empty as f64 / frames);
+    }
     let [reads, skipped] = [0, 1].map(|i| crate::draw::READ_BARRIERS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     if reads > 0 {
         tracing::info!(

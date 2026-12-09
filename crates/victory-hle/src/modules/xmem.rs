@@ -114,7 +114,10 @@ pub extern "system" fn XMemVirtualAlloc(
     let placeholder = kind & PAGES_64K == PAGES_64K && kind & MEM_COMMIT == 0;
     if placeholder {
         if kind & MEM_REPLACE_PLACEHOLDER != 0 {
-            // Part of a placeholder the title split: it stays one.
+            // Part of a placeholder the title split: it stays one. Its protection is still the
+            // title's word on that part (the GPU side keeps which parts shaders cannot write,
+            // `VICTORY_GPU_RO_SKIP`; after Darner's `DARNER_GPU_RO_SKIP`, tyr0nsur/Darner).
+            victory_gpu::title_memory_part_protection(base as usize, size, asked);
             return base;
         }
         protect = PAGE_NOACCESS;
@@ -180,7 +183,7 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
-    // (the title asks for its 32-bit heap with kind 0x42000,
+    // (Grand Theft Auto VI asks for its 32-bit heap with kind 0x42000,
     // without the 64 KiB page bits: not `placeholder` above, though the host
     // makes a placeholder of it all the same.)
     if !at.is_null() && constrained && kind & MEM_COMMIT == 0 && flags & ADDRESS_32BIT != 0 {
@@ -1159,7 +1162,7 @@ fn port_on() -> bool {
 }
 
 /// The title's reservations of 64 KiB pages for 32-bit graphics memory:
-/// base and bytes (one, of 185 MB, in the title).
+/// base and bytes (one, of 185 MB, in Grand Theft Auto VI).
 static LOW_RESERVATIONS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
 /// The most bytes of physical pages made a committed section for renderer
@@ -1167,7 +1170,7 @@ static LOW_RESERVATIONS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 const LOW_HEAP_MOST: usize = 512 * MIB;
 
 /// Whether physical pages of `size` bytes are those of a whole 32-bit
-/// graphics reservation ([`LOW_RESERVATIONS`]; the title takes all
+/// graphics reservation ([`LOW_RESERVATIONS`]; Grand Theft Auto VI takes all
 /// of its 185 MB heap's in one call, right after reserving it), with
 /// renderer port 1 on: their section is made committed, so that the host
 /// can open it as a heap (`OpenExistingHeapFromFileMapping` refuses a
@@ -1197,7 +1200,7 @@ static ARRANGED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// reservation), so that the reservation becomes one stretch of the section
 /// and the GPU side can open it as one heap.
 ///
-/// the title takes all the pages of its 185 MB heap in one call
+/// Grand Theft Auto VI takes all the pages of its 185 MB heap in one call
 /// and maps its five pieces in another order than their addresses (run
 /// port1-1: "Scattered"). Only fresh slices are exchanged: never mapped,
 /// never written (no commit bit), so every page still reads as zeros and

@@ -5,7 +5,7 @@
 # dxc: RGA's own parser refuses CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED.
 #   scripts\rga-survey.ps1 -Dir %LOCALAPPDATA%\victory-belobug\emit-top
 param([Parameter(Mandatory)][string]$Dir, [string]$Out = (Join-Path $env:TEMP 'victory-rga'),
-    [string]$Rga = 'C:\Tools\RadeonDeveloperToolSuite\rga.exe',
+    [string]$Rga = 'I:\Claude\amd-rdts\rdts\RadeonDeveloperToolSuite-2026-10-02-1872\rga.exe',
     [string]$Dxc = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe', [string]$Asic = 'gfx1031')
 New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($f in Get-ChildItem $Dir -Filter *.dxil) {
