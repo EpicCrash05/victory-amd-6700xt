@@ -151,40 +151,52 @@ This is a tree of other people's work with more on top.
   (ray tracing fixes, cube gradients, sparse textures, the PC FidelityFX bridge)
   and **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**.
 - **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
+- **[SandBar-developer/VIctory-SandBar](https://github.com/SandBar-developer/VIctory-SandBar)**: late fills,
+  adapted here as `VICTORY_LATE_FILLS`; **ballsimulation** (as carried by
+  [brendanbell87/VIctory-Neo](https://github.com/brendanbell87/VIctory-Neo)): the lazy compare.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the
   same title behaves under another layer; no code of it is here.
 - This build's changes were made with [Claude Code](https://claude.com/claude-code).
 
-## Status (2026-11-29, evening)
+## Status (2026-12-10)
 
 Tested on one machine: Windows 11, AMD Radeon RX 6700 XT 12 GB (ReBAR on), a
 20-thread CPU, 32 GB RAM, a 1440p monitor.
 
-All eight runs below: the same 4-minute cutscene, relay on, shaders and pipelines made ahead (**P**), stable
-(no crash). Averages of MSI Afterburner's 2-second samples after loading in (runs fk8, fk10, mx-*).
+Measured on the fixed benchmark route (`VICTORY_BENCH_ROUTE=downtown`) with this push's build, right before it:
+one 7-minute run per preset after a warm-up run, minutes 4-7 averaged, relay on, the launcher's defaults.
+"Lows" is the slowest 5% of the 2-second samples. Single runs vary by about ±15% on this route; the
+"series" column is the average of the interleaved three-run series behind this push's change.
 
-| Preset (`Launcher.cmd`) | `main` | `hardware-rt` | Notes |
-|---|---|---|---|
-| Series X, 1440p, ray tracing | **9.1-11.5 fps** | 8.4-8.9 fps | the submitting thread on a core of its own (`VICTORY_LANE_CORE`); both branches run the same code here, and `main` measured 9.1 right after the fork: the PC slows over an evening of runs |
-| Series S, 1080p (FidelityFX), ray tracing | 18.3 fps | **19.9 fps** | `hardware-rt` run rpf2: no frame over 0.35 s |
-| Series X, 1440p, no ray tracing | **19.8 fps** | 16.7 fps | run xn1, into the open world on foot |
-| Series S, 1080p (FidelityFX), no ray tracing | **25.1 fps** | 22.4 fps | the card is the limit (99 % busy); run cp1: the slowest tenth 19.2 fps, no frame over 0.35 s |
+| Preset (`Launcher.cmd`) | fps (status run) | lows | series average | Notes |
+|---|---|---|---|---|
+| Series X, 1440p, ray tracing, **hardware RT mix** | 13.1 | 5.7 | **16.6-17.0** (3 series) | off unless set (mix below); late fills on |
+| Series X, 1440p, ray tracing | **15.5** | 7.4 | 15.4 (13.0 before) | late fills on |
+| Series S, 1080p (FidelityFX), ray tracing | 21.7 | 14.3 | 22.3 | late fills off (no gain there) |
+| Series X, 1440p, no ray tracing | 20.0 | 7.6 | | |
+| Series S, 1080p (FidelityFX), no ray tracing | 24.6 | 18.4 | | |
 
-![Average frame rate by preset on both branches](docs/images/fps-by-preset.svg)
+All five status runs finished the route without a crash. The hardware RT mix:
+`VICTORY_HW_RT=1;VICTORY_BVH_BUILDER=0;VICTORY_HW_RT_OVERLAP=1;VICTORY_HW_RT_BLAS_BUDGET_MB=640;VICTORY_HW_RT_COMPACT=1;VICTORY_HW_RT_NO_UPDATE=1;VICTORY_POOL_FULLEST=1;VICTORY_POOL_BLOCK_MB=32;VICTORY_HW_RT_MESHLET_CACHE=0`
 
-![Series X with ray tracing through the cutscene, before and after the card-steps fix](docs/images/series-x-rt-relay.svg)
+Where a frame goes now (Series X with ray tracing, 58-73 ms a frame): the thread that sends the title's work
+no longer stands for most of it (9-22 ms a frame waiting, 31-47 before late fills), and the card is 75-89% busy.
 
-The gap to the title's 30 fps is the translation's cost on the card, not the card itself: the title's
-~480 full waits for earlier work a frame (each drains the card) and the ray walkers emulated in shader
-code are the biggest parts. Those are what the next work goes after.
+- Preparing the title's lists takes about 33-40 ms of that thread: some 45-65 MB of game memory copied up
+  to the card (11-15 ms) and the list steps (20-27 ms, of which refreshes 8-12 ms).
+- Page guards that find what the game changed cost about 8-12 ms a frame across threads.
+- On Series S the thread hardly waits (1-2 ms); preparing (~34 ms) and the card (~83% busy) set the frame.
+
+Cutting the preparing work and the card's own cost is the next work.
 
 | Area | State |
 |---|---|
 | Boot, menus, cutscenes | work, 30 fps where the title asks for 30 |
-| The world | renders; ray-traced light and reflections with ray tracing on |
-| Load-in freezes | gone once shaders and pipelines are made ahead (**P** in the launcher); the 4-5 s frame when the world loads is gone too (small buffer copies placed in shared heaps, 2026-11-29) |
-| One-frame glitches with ray tracing (exploding meshes, light jumps) | fixed: the title rewrites some constant buffers after a submission that reads them was sent; those places are learned and such submissions wait (`VICTORY_CARD_STEPS_LEARN`, from AvatarManz #434) |
-| Known wrong | some trees and far objects pop in and out; a light flicker in some low-light scenes without ray tracing |
+| The world | renders; ray-traced light and reflections with ray tracing on, software or hardware |
+| Load-in freezes | gone once shaders and pipelines are made ahead (**P** in the launcher) |
+| One-frame glitches with ray tracing (exploding meshes, light jumps) | fixed by `VICTORY_CARD_STEPS_LEARN` (from AvatarManz #434); its waits now done on the card's timeline (`VICTORY_LATE_FILLS=2`) |
+| Known crashes | 0xc0000005 in one title function (+0x4e9b4xx-5xx), about 1 run in 10; a null write at +0x23cf683 (hardware RT mix, and 1 in 17 runs with late fills); rarely "no host list for a state prelude" at start-up (2 in ~25 runs) and a null write at +0x29e0880 |
+| Known wrong | some trees and far objects pop in and out; a light flicker in some low-light scenes without ray tracing; under hardware RT, faces and arms can render near black in close shots inside cars |
 
 The measurements behind each line, run by run, are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md).
@@ -194,6 +206,33 @@ The measurements behind each line, run by run, are in
 One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
+
+### 2026-12-10 (last updated 08:37 US Eastern)
+
+- **Series X with ray tracing: the sending thread no longer waits for the card (+19-24%).** Some constant
+  buffers the title rewrites after sending are filled late (`VICTORY_CARD_STEPS_LEARN`, the fix for exploding
+  meshes). Until now, a submission that read one waited on the sending thread for every earlier submission to
+  finish, about 30 ms a frame. With `VICTORY_LATE_FILLS=2` those fills are taken out of the submission and done
+  by a thread of ours once the card has run what came before them, while the card's queue waits on our fence
+  in front of the submission. Adapted from SandBar-developer's late fills (12de54b7). Downtown route, minutes
+  4-7, three interleaved runs per setup:
+
+  | Series X | before | with `VICTORY_LATE_FILLS=2` |
+  |---|---|---|
+  | ray tracing (default) | 13.0 fps | **15.4** |
+  | hardware RT mix | 13.7 | **16.6 / 16.9 / 17.0** (three series) |
+
+  The sending thread stood 9-22 ms a frame instead of 31-47, and the card went from about 60-67% busy to
+  75-89%. 25 minutes stable; no thrown-off mesh in a recorded run. It is now the default for Series X with
+  ray tracing (`scripts/play-amd.ps1`, `-More @{VICTORY_LATE_FILLS='0'}` turns it off). Not on Series S,
+  where the thread hardly waited (21.5 against 22.3). A first mode that waited for the earlier submissions'
+  write-back instead (`=1`) was slower (13.1 against 13.7): it only moved the wait onto the card.
+- **Lazy compare** (`VICTORY_LAZY_COMPARE_MB`, `VICTORY_LAZY_NARROW`, off): ported from ballsimulation
+  (brendanbell87/VIctory-Neo 8556a378). It compares the 174 MB constants heap only where written lately; no
+  gain on top of late fills here (15.4 against 16.9), so it stays off.
+- Also measured, no gain on top of late fills, left as they were: the launcher's ReBAR memory group with ray
+  tracing (17.5 against 17.0), `VICTORY_LEARN_EXACT`, `VICTORY_UP_QUEUE=1` with `VICTORY_TEXTURE_CATCHUP=0`.
+- Playing still runs with all logging off.
 
 ### 2026-12-08 (last updated 22:23 US Eastern)
 

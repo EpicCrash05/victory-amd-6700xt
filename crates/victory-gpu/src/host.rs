@@ -3068,9 +3068,19 @@ struct CardRange {
     /// Pieces of pages no shader marked are not read (write marks): only
     /// writers that mark wrote the copy since its last plan.
     filter: bool,
+    /// Picked by [`lazy`]: compared and stored (mode 2), and what is found
+    /// tells `lazy` which pieces were written lately.
+    lazy: bool,
 }
 
 impl CardPlan {
+    /// [`lazy`] is told which of its pieces the compare found written.
+    fn lazy_found(&self, differs: &[u32]) {
+        for r in self.ranges.iter().filter(|r| r.lazy && r.compared) {
+            lazy::found(&r.shadow, &r.span, |p| differs.get((r.at + p) as usize).is_some_and(|&d| torn::flagged(d)));
+        }
+    }
+
     /// `crate::picked` is told where what it looked at changed, by the
     /// compare's results.
     fn picked_found(&self, differs: &[u32]) {
@@ -3727,6 +3737,9 @@ struct Line {
     /// The title memory the flights' shaders and texture readbacks may write
     /// (address, end), in order and joined.
     written: Vec<(usize, usize)>,
+    /// `written`, with big card copies' parts only where written lately
+    /// ([`lazy::narrow`]; empty when that is off): what steps wait for.
+    narrow: Vec<(usize, usize)>,
     /// Host lists in the flights.
     lists: usize,
     /// The value signalled on the host's fence behind the last flight.
@@ -3769,6 +3782,7 @@ unsafe impl Send for Line {}
 static LINE: Mutex<Line> = Mutex::new(Line {
     line: Vec::new(),
     written: Vec::new(),
+    narrow: Vec::new(),
     lists: 0,
     target: 0,
     settling: false,
@@ -3783,6 +3797,33 @@ static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn line() -> std::sync::MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Line {
+    /// What steps of a submission wait for (or are done on the card for):
+    /// `written`, or with [`lazy::narrow`] its narrowed form.
+    fn blocking(&self) -> &Vec<(usize, usize)> {
+        if lazy::narrow() { &self.narrow } else { &self.written }
+    }
+
+    /// A flight's declared writes and texture read-backs join `written` (and
+    /// `narrow`).
+    fn joined(&mut self, back: &[Declared], textures: &[(usize, usize)]) {
+        join_ranges(&mut self.written, back.iter().flat_map(|(_, r)| r.iter().copied()).chain(textures.iter().copied()));
+        if lazy::narrow() {
+            let mut more: Vec<(usize, usize)> = textures.to_vec();
+            for (shadow, ranges) in back {
+                if lazy::on(shadow) {
+                    for &(from, to) in ranges {
+                        lazy::hot_within(shadow, from, to, &mut more);
+                    }
+                } else {
+                    more.extend(ranges.iter().copied());
+                }
+            }
+            join_ranges(&mut self.narrow, more);
+        }
+    }
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
@@ -3847,13 +3888,236 @@ fn flying() -> bool {
 /// CPU (the title's buffer copies, fills of upload memory, textures) and
 /// runs steps of ours that may read or write it anywhere; what the
 /// flights' shaders write is not there yet.
+/// `VICTORY_LATE_FILLS=1` (off; with the relay): fills of upload memory on
+/// pages the title was found writing after sending ([`card_steps`]'s learned
+/// pages, `VICTORY_CARD_STEPS_LEARN`) no longer hold the submission back.
+/// They are left out when it is prepared, the queue waits on a fence of ours
+/// in front of its lists, and a thread of ours does them once every flight
+/// sent before it has landed, then signals that fence. So they read title
+/// memory as the CPU would have after the old wait (the title's late write
+/// and the flights' writes in), while the submitting thread goes on.
+///
+/// Why: on Series X with hardware RT the submitting thread stood ~30 ms of a
+/// ~71 ms frame in these waits (0x120 and 0xd0-byte fills under the skinning
+/// passes' declared megabyte), the card ~30% idle behind it. After
+/// SandBar-developer/VIctory-SandBar 12de54b7 (`VICTORY_LATE_FILLS`), which
+/// does this only for fills no flight writes; here the thread waits for the
+/// landings of the flights ahead too.
+mod late_fills {
+    use super::{HostList, LINE_LANDED, Late, Step, line};
+    use std::cell::RefCell;
+    use std::collections::{HashSet, VecDeque};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Condvar, Mutex, OnceLock};
+    use windows::Win32::Graphics::Direct3D12::{D3D12_FENCE_FLAG_NONE, ID3D12Device, ID3D12Fence};
+
+    /// `1`: the thread waits for the flights ahead to land; `2`: only for
+    /// the card to have run them (their writes not landed: the title's own
+    /// late write is what these fills want), as SandBar does.
+    pub(super) fn mode() -> u32 {
+        static MODE: OnceLock<u32> = OnceLock::new();
+        *MODE.get_or_init(|| {
+            let mode = match std::env::var("VICTORY_LATE_FILLS").ok().as_deref().map(str::trim) {
+                Some("1") => 1,
+                Some("2") => 2,
+                _ => 0,
+            };
+            let mode = if super::relay() { mode } else { 0 };
+            if mode > 0 {
+                tracing::info!(mode, "fills on learned pages are done by a thread of ours when the card gets to them (VICTORY_LATE_FILLS)");
+            }
+            mode
+        })
+    }
+
+    pub(super) fn on() -> bool {
+        mode() > 0
+    }
+
+    thread_local! {
+        /// The steps (list, index) of the submission being prepared left to the thread.
+        static SKIP: RefCell<HashSet<(usize, usize)>> = RefCell::new(HashSet::new());
+    }
+
+    /// Fills put off (dst, src, len), submissions with them, fills done after
+    /// waiting for landings, microseconds the thread waited.
+    pub(super) static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+    /// The fills of `runs` on learned pages, left out of this thread's
+    /// preparing from now until [`clear`].
+    pub(super) fn collect(runs: &[&HostList]) -> Vec<(usize, usize, usize)> {
+        let mut fills = Vec::new();
+        SKIP.with(|skip| {
+            let mut skip = skip.borrow_mut();
+            skip.clear();
+            for list in runs {
+                let at = std::ptr::from_ref::<HostList>(list) as usize;
+                for (i, step) in list.deferred().copies.iter().enumerate() {
+                    if let &Step::Fill(dst, src, len, _) = step
+                        && len > 0
+                        && super::card_steps::learned(src, len)
+                    {
+                        skip.insert((at, i));
+                        fills.push((dst, src, len));
+                    }
+                }
+            }
+        });
+        fills
+    }
+
+    /// Whether step `i` of `list` is left to the thread.
+    pub(super) fn skipped(list: &HostList, i: usize) -> bool {
+        SKIP.with(|skip| {
+            let skip = skip.borrow();
+            !skip.is_empty() && skip.contains(&(std::ptr::from_ref::<HostList>(list) as usize, i))
+        })
+    }
+
+    pub(super) fn clear() {
+        SKIP.with(|skip| skip.borrow_mut().clear());
+    }
+
+    struct Fence(ID3D12Fence);
+    // SAFETY: D3D12 fences are free-threaded.
+    unsafe impl Send for Fence {}
+    unsafe impl Sync for Fence {}
+
+    struct Job {
+        card: Fence,
+        after: u64,
+        fills: Vec<(usize, usize, usize)>,
+        value: u64,
+    }
+
+    static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
+    static MOVED: Condvar = Condvar::new();
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn ours(device: &ID3D12Device) -> Option<&'static Fence> {
+        static OURS: OnceLock<Option<Fence>> = OnceLock::new();
+        OURS.get_or_init(|| {
+            // SAFETY: a plain fence of our own.
+            let fence = Fence(unsafe { device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?);
+            let signals = Fence(fence.0.clone());
+            if let Err(e) = std::thread::Builder::new().name("victory-late-fills".into()).spawn(move || worker(signals)) {
+                tracing::warn!(error = %e, "no thread for late fills: they are done when prepared");
+                return None;
+            }
+            Some(fence)
+        })
+        .as_ref()
+    }
+
+    /// The fills of the submission behind the one signalled `after`: the
+    /// fence and value the queue waits for in front of it, or `None` when
+    /// they were done here and then.
+    pub(super) fn send(device: &ID3D12Device, card: &ID3D12Fence, after: u64, fills: Vec<(usize, usize, usize)>) -> Option<(ID3D12Fence, u64)> {
+        let Some(fence) = ours(device) else {
+            for &(dst, src, len) in &fills {
+                crate::port::filled(src, len);
+                super::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+            }
+            return None;
+        };
+        COUNTS[0].fetch_add(fills.len() as u64, Ordering::Relaxed);
+        COUNTS[1].fetch_add(1, Ordering::Relaxed);
+        let value = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).push_back(Job { card: Fence(card.clone()), after, fills, value });
+        MOVED.notify_one();
+        Some((fence.0.clone(), value))
+    }
+
+    /// Whether every flight up to the one signalled `after` has landed (with
+    /// the relay the landing thread takes them in order; one behind `after`
+    /// cannot have run, its queue waits for us).
+    fn landed_through(after: u64) -> bool {
+        let line = line();
+        !line.settling && !line.line.iter().any(|l| matches!(l, Late::Run(f) if f.fence <= after))
+    }
+
+    fn worker(signals: Fence) {
+        crate::cores::keep_on_fast_cores("victory-late-fills");
+        // SAFETY: a plain event of our own.
+        let event = unsafe { windows::Win32::System::Threading::CreateEventW(None, false, false, None) }.ok();
+        let mut last_log = std::time::Instant::now();
+        loop {
+            let job = {
+                let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(job) = jobs.pop_front() {
+                        break job;
+                    }
+                    jobs = MOVED.wait(jobs).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let started = std::time::Instant::now();
+            if mode() == 2 {
+                // SAFETY: live fences and our event (a removed device reads every value as reached).
+                unsafe {
+                    if job.card.0.GetCompletedValue() < job.after {
+                        COUNTS[2].fetch_add(1, Ordering::Relaxed);
+                        match event {
+                            Some(event) if job.card.0.SetEventOnCompletion(job.after, event).is_ok() => {
+                                windows::Win32::System::Threading::WaitForSingleObject(event, 2000);
+                            }
+                            _ => {
+                                while job.card.0.GetCompletedValue() < job.after && started.elapsed().as_secs() < 2 {
+                                    std::thread::yield_now();
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !landed_through(job.after) {
+                COUNTS[2].fetch_add(1, Ordering::Relaxed);
+                let mut line = line();
+                while line.settling || line.line.iter().any(|l| matches!(l, Late::Run(f) if f.fence <= job.after)) {
+                    // (Timed: a landing thread that has stopped must not hold the queue for ever.)
+                    let (l, timeout) = LINE_LANDED.wait_timeout(line, std::time::Duration::from_millis(2000)).unwrap_or_else(|e| e.into_inner());
+                    line = l;
+                    if timeout.timed_out() {
+                        tracing::warn!(after = job.after, "late fills: no landing in 2 s, done now");
+                        break;
+                    }
+                }
+            }
+            COUNTS[3].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+            let fills = std::panic::AssertUnwindSafe(&job.fills);
+            let done = std::panic::catch_unwind(|| {
+                for &(dst, src, len) in fills.iter() {
+                    crate::port::filled(src, len);
+                    super::copy_mapped(dst as *mut u8, src as *const u8, len, false);
+                }
+            });
+            if done.is_err() {
+                tracing::warn!("a late fill failed: the card runs its submission anyway");
+            }
+            // (Write-combined upload memory: out before the card is let go.)
+            std::sync::atomic::fence(Ordering::SeqCst);
+            // SAFETY: our fence; always signalled, the queue waits for it.
+            let _ = unsafe { signals.0.Signal(job.value) };
+            if last_log.elapsed().as_secs() >= 10 {
+                last_log = std::time::Instant::now();
+                tracing::info!(
+                    "late fills so far (VICTORY_LATE_FILLS): {} fills in {} submissions, {} waited for landings, {:.1} s waited in all",
+                    COUNTS[0].load(Ordering::Relaxed),
+                    COUNTS[1].load(Ordering::Relaxed),
+                    COUNTS[2].load(Ordering::Relaxed),
+                    COUNTS[3].load(Ordering::Relaxed) as f64 / 1e6
+                );
+            }
+        }
+    }
+}
+
 fn late_blocked(runs: &[&HostList]) -> Option<usize> {
     let (written, copies) = {
         let line = line();
-        if line.written.is_empty() {
+        if line.blocking().is_empty() {
             return None;
         }
-        (line.written.clone(), card_steps::copies(&line))
+        (line.blocking().clone(), card_steps::copies(&line))
     };
     blocked_by(&written, runs, true).or_else(|| card_steps::copied_read(&copies, runs).then_some(WHY_READ))
 }
@@ -4094,7 +4358,7 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
     // Whether a copy at its place waits for flights if a step reads it.
     let mut placed = false;
     for list in runs {
-        for step in &list.deferred().copies {
+        for (_i, step) in list.deferred().copies.iter().enumerate() {
             match step {
                 &Step::Copy(dst, src, len) => {
                     if let Some(_read) = copy_blocked(written, dst, src, len) {
@@ -4111,7 +4375,7 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                     }
                 }
                 &Step::Fill(_, src, len, _) => {
-                    if read_blocked(written, src, len) {
+                    if read_blocked(written, src, len) && !late_fills::skipped(list, _i) {
                         if count {
                             LATE_STATS[16].fetch_add(1, Ordering::Relaxed);
                             #[cfg(feature = "diagnostics")]
@@ -4946,6 +5210,7 @@ pub(crate) mod pipe;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
 mod font;
+mod lazy;
 mod menu;
 mod panel;
 mod place;
@@ -5862,6 +6127,12 @@ impl Host {
                         };
                         // The same pieces in fewer passes (`rehash_runs`).
                         let runs = if joins { crate::shadow::joined_piece_runs(runs) } else { runs };
+                        // Pending pieces keep their hashes (`lazy`).
+                        let runs = if lazy::on(shadow) && !whole.iter().any(|s| Arc::ptr_eq(s, shadow)) {
+                            lazy::hold_back(shadow, runs)
+                        } else {
+                            runs
+                        };
                         CARD_PASSES[0].fetch_add(runs.len() as u64, Ordering::Relaxed);
                         CARD_PASSES[1].fetch_add(runs.iter().map(|r| u64::from(r.pieces)).sum::<u64>(), Ordering::Relaxed);
                         for run in runs {
@@ -5906,10 +6177,37 @@ impl Host {
                 }
             }
             let twin = shadow.card_sides().is_some_and(|(_, before, _)| before.is_some());
+            let lazy_copy = twin && lazy::on(shadow);
+            let start = shadow.span().0 as usize;
             for (from, to) in spans {
                 let Some(span) = shadow.card_span(from, to) else {
                     continue;
                 };
+                if lazy_copy {
+                    // Only what `lazy` picks; the rest is left pending.
+                    for (i0, i1) in lazy::select(shadow, &span) {
+                        let (lo, hi) = (shadow.card_piece(&span, i0).0, shadow.card_piece(&span, i1 - 1).1);
+                        if lo >= hi {
+                            continue;
+                        }
+                        let span = shadow.card_run(lo, hi);
+                        let compared = u64::from(at + span.pieces) * 4 <= work.differs.2;
+                        plan.ranges.push(CardRange {
+                            shadow: shadow.clone(),
+                            declared: (start + lo, start + hi),
+                            span,
+                            at,
+                            compared,
+                            picked: false,
+                            filter: false,
+                            lazy: true,
+                        });
+                        if compared {
+                            at += span.pieces;
+                        }
+                    }
+                    continue;
+                }
                 let compared = twin && u64::from(at + span.pieces) * 4 <= work.differs.2;
                 plan.ranges.push(CardRange {
                     shadow: shadow.clone(),
@@ -5919,9 +6217,42 @@ impl Host {
                     compared,
                     picked: false,
                     filter: filtered.contains(&(Arc::as_ptr(shadow) as usize)),
+                    lazy: false,
                 });
                 if compared {
                     at += span.pieces;
+                }
+            }
+        }
+        // `lazy`: the pieces forced by a send and the sweep's next ones, of
+        // the copies declared or sent up here.
+        if lazy::min().is_some() {
+            let mut copies: Vec<&Arc<crate::shadow::Shadow>> = Vec::new();
+            for shadow in declared.iter().map(|d| &d.0).chain(plan._synced.iter()) {
+                if lazy::on(shadow)
+                    && shadow.card_sides().is_some_and(|(_, before, _)| before.is_some())
+                    && !copies.iter().any(|s| Arc::ptr_eq(s, shadow))
+                {
+                    copies.push(shadow);
+                }
+            }
+            for shadow in copies {
+                let start = shadow.span().0 as usize;
+                for span in lazy::sweep(shadow) {
+                    let compared = u64::from(at + span.pieces) * 4 <= work.differs.2;
+                    plan.ranges.push(CardRange {
+                        shadow: shadow.clone(),
+                        declared: (start + span.from as usize, start + span.to as usize),
+                        span,
+                        at,
+                        compared,
+                        picked: false,
+                        filter: false,
+                        lazy: true,
+                    });
+                    if compared {
+                        at += span.pieces;
+                    }
                 }
             }
         }
@@ -5938,6 +6269,7 @@ impl Host {
                     at,
                     compared: true,
                     picked: true,
+                    lazy: false,
                     filter: false,
                 });
                 at += span.pieces;
@@ -6000,7 +6332,9 @@ impl Host {
                         // (without them a piece written once was flagged and
                         // fetched again at every submission: 149 MB a frame
                         // fetched against 69, run 78).
-                        let store = (flown || sync_land() && crate::land::on()) && !r.picked;
+                        // (`lazy`'s keep what they find: a piece left out
+                        // keeps its old hashes, one compared takes new ones.)
+                        let store = (r.lazy || flown || sync_land() && crate::land::on()) && !r.picked;
                         // A flown range's pieces found differing are also
                         // captured into the plan's slots (4), while it has any.
                         let capture = plan.capture.filter(|_| flown && !r.picked).map(|(c, _)| c);
@@ -6268,6 +6602,7 @@ impl Host {
             let mut seen = std::collections::HashSet::new();
             for &(plan, behind) in plans {
                 plan.picked_found(differs);
+                plan.lazy_found(differs);
                 let flags: Vec<(usize, u32, bool)> = plan
                     .ranges
                     .iter()
@@ -6647,6 +6982,7 @@ impl Host {
             let Line {
                 line: items,
                 written,
+                narrow,
                 lists,
                 settling,
                 poke,
@@ -6661,19 +6997,37 @@ impl Host {
             landing.clear();
             // What is still in the air, from the flights that are.
             written.clear();
+            narrow.clear();
             *lists = 0;
             let mut ranges = Vec::new();
+            let mut narrowed = Vec::new();
             for item in items.iter() {
                 if let Late::Run(flight) = item {
                     *lists += flight.order.len().max(1);
                     ranges.extend(flight.back.iter().flat_map(|(_, r)| r.iter().copied()));
                     ranges.extend(flight.texture_back_ranges.iter().copied());
+                    if lazy::narrow() {
+                        narrowed.extend(flight.texture_back_ranges.iter().copied());
+                        for (shadow, r) in &flight.back {
+                            if lazy::on(shadow) {
+                                for &(from, to) in r {
+                                    lazy::hot_within(shadow, from, to, &mut narrowed);
+                                }
+                            } else {
+                                narrowed.extend(r.iter().copied());
+                            }
+                        }
+                    }
                 }
             }
             // And from the packets in hand (`VICTORY_PIPE`), which fly next.
             pipe::rebuilt(packed.len(), packed.iter().map(|p| p.ranges.len()).sum());
             ranges.extend(packed.iter().flat_map(|p| p.ranges.iter().copied()));
+            if lazy::narrow() {
+                narrowed.extend(packed.iter().flat_map(|p| p.ranges.iter().copied()));
+            }
             join_ranges(written, ranges);
+            join_ranges(narrow, narrowed);
             *settling = false;
             // The landed lists are reset, and what queues hold looked at,
             // by the helper thread (they take locks a waiter may hold).
@@ -6712,6 +7066,7 @@ impl Host {
         let mut pieces: Vec<(usize, usize, usize, u64)> = Vec::new();
         let mut total = 0u64;
         plan.picked_found(differs);
+        plan.lazy_found(differs);
         for (i, r) in plan.ranges.iter().enumerate().filter(|(_, r)| !r.picked) {
             for p in 0..r.span.pieces {
                 if r.compared && !torn::flagged(differs[(r.at + p) as usize]) {
@@ -6965,14 +7320,8 @@ impl Host {
             if let Some(seq) = packed {
                 line.packed.retain(|p| p.seq != seq);
             }
-            let Line { line: items, written, lists: flying, target, .. } = &mut *line;
-            join_ranges(
-                written,
-                sent.back
-                    .iter()
-                    .flat_map(|(_, ranges)| ranges.iter().copied())
-                    .chain(sent.texture_back_ranges.iter().copied()),
-            );
+            line.joined(&sent.back, &sent.texture_back_ranges);
+            let Line { line: items, lists: flying, target, .. } = &mut *line;
             *flying += order.len();
             *target = *submitted;
             items.push(Late::Run(Flight {
@@ -7106,14 +7455,8 @@ impl Host {
         let number = sent.number;
         {
             let mut line = line();
-            let Line { line: items, written, lists: flying, target, .. } = &mut *line;
-            join_ranges(
-                written,
-                sent.back
-                    .iter()
-                    .flat_map(|(_, ranges)| ranges.iter().copied())
-                    .chain(sent.texture_back_ranges.iter().copied()),
-            );
+            line.joined(&sent.back, &sent.texture_back_ranges);
+            let Line { line: items, lists: flying, target, .. } = &mut *line;
             *flying += 1;
             *target = *submitted;
             items.push(Late::Run(Flight {
@@ -7173,6 +7516,7 @@ impl Host {
                 }
                 line.settling = true;
                 line.written.clear();
+                line.narrow.clear();
                 line.lists = 0;
                 std::mem::take(&mut line.line)
             };
@@ -7404,6 +7748,8 @@ impl Host {
         // settles them first, one sent ahead only if preparing it reads
         // what they write.
         // Or the reads are done on the card, behind the flights.
+        // `VICTORY_LATE_FILLS`: fills on learned pages left to a thread of ours.
+        let put_off = if late && late_fills::on() { late_fills::collect(runs) } else { Vec::new() };
         let own = if late { self.card_steps(runs) } else { None };
         #[cfg(feature = "diagnostics")]
         ahead.part(12);
@@ -7424,7 +7770,7 @@ impl Host {
                 // Only until the flights that may write what is read have
                 // landed: their copy-back's end, not the card's other work.
                 relay_wait(why, |line| {
-                    blocked_by(&line.written, runs, false).is_none() && !card_steps::copied_read(&card_steps::copies(line), runs)
+                    blocked_by(line.blocking(), runs, false).is_none() && !card_steps::copied_read(&card_steps::copies(line), runs)
                 });
             } else {
                 self.settle(submitted!(), why);
@@ -7557,7 +7903,7 @@ impl Host {
         if refresh_front() {
             batch.refresh_front(runs, &parts);
         } else if ahead_of_writes() {
-            batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
+            batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)) || late_fills::skipped(list, i));
         }
         stage.next("submit: the lists' steps");
         st.next(stages::STEPS);
@@ -7583,7 +7929,7 @@ impl Host {
                 }
                 untouched && !ordered
             };
-            let uploads = list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
+            let uploads = list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)) || late_fills::skipped(list, i));
             firsts.push(lists.len());
             let preludes = stages::sub(stages::PRELUDE);
             let prelude = if front_on {
@@ -7803,6 +8149,14 @@ impl Host {
             // (`VICTORY_ONE_CALL=1`: the joined parts in one call; each call
             // costs the card a flush on AMD, and ~37 a frame went before.)
             let cuts: Vec<usize> = if one_call() { Vec::new() } else { parts.iter().filter_map(|&n| firsts.get(n).copied()).collect() };
+            // The fills put off ([`late_fills`]): the queue waits for them.
+            late_fills::clear();
+            if !put_off.is_empty()
+                && let Some((fence, value)) = late_fills::send(&self.device, &self.fence, *submitted - 1, put_off)
+            {
+                // SAFETY: a live fence its thread always signals.
+                let _ = unsafe { self.queue.Wait(&fence, value) };
+            }
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;

@@ -598,6 +598,7 @@ fn does_of(written: &[(usize, usize)], runs: &[&HostList]) -> (Vec<Does>, Vec<(u
                     len,
                     asked: copy_blocked(written, dst, src, len).is_some(),
                 },
+                Step::Fill(..) if super::late_fills::skipped(list, i) => continue,
                 Step::Fill(_, src, len, to) => Does::Fill {
                     src: *src,
                     len: *len,
@@ -641,7 +642,7 @@ pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
     if first + 1 == runs.len() {
         return None;
     }
-    let written = line().written.clone();
+    let written = line().blocking().clone();
     blocked_by(&written, runs, false)?;
     let (does, steps) = does_of(&written, runs);
     let mut behind = None;
@@ -1022,6 +1023,12 @@ mod late {
 }
 
 /// Why a submission is refused for [`late`].
+/// Whether `[src, src + len)` lies on a page learned as written late
+/// (`VICTORY_LATE_FILLS`, [`super::late_fills`]).
+pub(super) fn learned(src: usize, len: usize) -> bool {
+    late::on() && late::written(src, src + len)
+}
+
 const WRITTEN_LATE: &str = "a fill reads a place the title was found writing after sending";
 
 impl Taken {
@@ -1073,10 +1080,10 @@ impl Host {
         }
         let (written, copies) = {
             let line = line();
-            if line.written.is_empty() {
+            if line.blocking().is_empty() {
                 return None;
             }
-            (line.written.clone(), copies(&line))
+            (line.blocking().clone(), copies(&line))
         };
         let looked = crate::timeline::span("steps on the card: whether in the way");
         let mut mark = std::time::Instant::now();

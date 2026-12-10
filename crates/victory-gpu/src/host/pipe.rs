@@ -298,6 +298,10 @@ pub(super) fn put(host: &Host, packet: Packet) {
     };
     {
         let mut line = super::line();
+        // (Whole for `lazy`'s narrowed form too: packets are not narrowed.)
+        if super::lazy::narrow() {
+            super::join_ranges(&mut line.narrow, ranges.iter().copied());
+        }
         super::join_ranges(&mut line.written, ranges);
         line.packed.push(view);
         let mut pipe = pipe();

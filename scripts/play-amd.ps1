@@ -153,6 +153,13 @@ if (-not $NoRayTracing) { $settings.VICTORY_GROUP_SKIP = '1' }
 # VICTORY_CARD_STEPS_LEARN=0 there brings the artifacts back, and the cap with it.
 if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
     if ($More['VICTORY_CARD_STEPS_LEARN'] -eq '0') { $settings.VICTORY_LATE_WAIT_LISTS = '64' }
+    # The fills on learned places are done by a thread of ours once the card has run what came before, with the
+    # queue waiting on our fence, not the submitting thread (VICTORY_LATE_FILLS=2, host.rs late_fills): downtown,
+    # minutes 4-7, default RT 13.01 -> 15.42 fps (xl, sl series), HW RT mix 13.67 -> 16.59 / 16.91 / 16.96 (l2, lz,
+    # rb); the thread stood 9-22 ms a frame instead of 31-47; 25 min stable (lflong); no thrown-off mesh recorded
+    # (rl2). Not Series S: its thread hardly stands there (1-3 ms), 21.50 against 22.29 (sl). VICTORY_LATE_FILLS=0
+    # in -More turns it off.
+    if (-not $More.Contains('VICTORY_LATE_FILLS')) { $settings.VICTORY_LATE_FILLS = '2' }
 } elseif ($More['VICTORY_FSR_FRAMEGEN'] -eq '1' -and $Console -eq 'series-x') {
     # With AMD frame generation (VICTORY_FSR_FRAMEGEN=1, the 4K FSR profile) each thrown-off mesh is shown twice
     # (the generated frame is made from it): at ultra performance 34-63 such frames in four minutes without the
