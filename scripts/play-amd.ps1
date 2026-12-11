@@ -77,6 +77,11 @@ $settings = @{
     # 14.6 (q3), Series S RT 22.7 vs 22.2 (s2), 2026-12-10. Mode 1 (also in front, on the submitting thread)
     # lost, 14.0 vs 16.7 (qc). VICTORY_QUICK_CLEAN=0 for the walk alone, as before.
     VICTORY_QUICK_CLEAN = '2'
+    # The title's batch culling programs (props, trees) skip their stores into the first 16 MiB of the title's
+    # heap, where a rare burst of their adds lands on the title's own records and it crashes at +0x4e9b54a
+    # (shader_cache.rs, from SandBar-developer 09909814 / ReVIctory c8e29fa7). Series X RT 16.0 vs 15.8 (cf,
+    # within the spread); 2026-12-11 one crash there in 3 runs without, none in 16 with. =0: off.
+    VICTORY_CULL_FLOOR_MB = '16'
 }
 if ($Relay) {
     $settings.VICTORY_RELAY = '2'; $settings.VICTORY_RELAY_COPY = '1'

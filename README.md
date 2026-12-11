@@ -158,11 +158,12 @@ This is a tree of other people's work with more on top.
   quick-clean check (`VICTORY_QUICK_CLEAN`) and the safe-copy routine (`VICTORY_SMALL_COPY_KB`, off).
 - **larp** (the git.gtahub.st larp tree, 4f8d3968 / #5401 by SnakeD): AMD root signatures, adapted here as
   `VICTORY_ROOT_CONSTANTS_FIRST` and `VICTORY_ROOT_DENY_UNUSED`.
+- **SandBar-developer** (09909814) and **ReVIctory** (c8e29fa7): the cull floor (`VICTORY_CULL_FLOOR_MB`).
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the
   same title behaves under another layer; no code of it is here.
 - This build's changes were made with [Claude Code](https://claude.com/claude-code).
 
-## Status (2026-12-11)
+## Status (2026-12-11, morning)
 
 Tested on one machine: Windows 11, AMD Radeon RX 6700 XT 12 GB (ReBAR on), a
 20-thread CPU, 32 GB RAM, a 1440p monitor.
@@ -174,15 +175,14 @@ one 7-minute run per preset after a warm-up run, minutes 4-7 averaged, relay on,
 
 | Preset (`Launcher.cmd`) | fps (status run) | lows | series average | Notes |
 |---|---|---|---|---|
-| Series X, 1440p, ray tracing, **hardware RT mix** | 15.8 | 1.8 | 16.6-17.0 (before this push) | off unless set (mix below); late fills on; root constants first off |
-| Series X, 1440p, ray tracing | 14.1 | 6.8 | **16.2 / 16.5 / 16.6** (15.1-15.2 without root constants first) | late fills, quick-clean, root constants first |
-| Series S, 1080p (FidelityFX), ray tracing | 22.0 | 13.8 | 22.7 (22.2 without quick-clean) | quick-clean |
-| Series X, 1440p, no ray tracing | 16.4 | 8.1 | **18.5** (16.8 without quick-clean) | quick-clean |
-| Series S, 1080p (FidelityFX), no ray tracing | 22.8 | 12.1 | | quick-clean |
+| Series X, 1440p, ray tracing, **hardware RT mix** | 18.4 | 13.1 | 16.6-17.0 | off unless set (mix below); late fills on; root constants first off |
+| Series X, 1440p, ray tracing | 16.1 | 8.0 | 15.8-16.6 | late fills, quick-clean, root constants first |
+| Series S, 1080p (FidelityFX), ray tracing | 23.0 | 11.4 | 21.9-22.5 | quick-clean |
+| Series X, 1440p, no ray tracing | 18.6 | 5.2 | 18.5 | quick-clean |
+| Series S, 1080p (FidelityFX), no ray tracing | 23.3 | 15.2 | | quick-clean |
 
-All five status runs finished the route without a crash. The Series X status runs came in below their
-series (the ray tracing run's first measured minute ran at 10 fps, the hardware RT run had one minute at 9),
-which is within this route's spread; the series are the better guide. The hardware RT mix:
+Every preset also runs with the cull floor (`VICTORY_CULL_FLOOR_MB=16`, below). All five status runs finished
+the route without a crash. The hardware RT mix:
 `VICTORY_HW_RT=1;VICTORY_BVH_BUILDER=0;VICTORY_HW_RT_OVERLAP=1;VICTORY_HW_RT_BLAS_BUDGET_MB=640;VICTORY_HW_RT_COMPACT=1;VICTORY_HW_RT_NO_UPDATE=1;VICTORY_POOL_FULLEST=1;VICTORY_POOL_BLOCK_MB=32;VICTORY_HW_RT_MESHLET_CACHE=0`
 
 Where a frame goes now (Series X with ray tracing, 58-80 ms a frame): the thread that sends the title's work
@@ -212,6 +212,27 @@ The measurements behind each line, run by run, are in
 One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
+
+### 2026-12-11 (last updated 07:36 US Eastern)
+
+- **The title's culling programs keep out of its own records (`VICTORY_CULL_FLOOR_MB=16`, on).** The title's
+  batch culling programs for props and trees (CS_Prop_BatchCull, CS_Tree_BatchCull and two more) add through a
+  view of the title's whole heap; every few minutes a burst of those adds lands within its first 256 KiB,
+  over the title's own records, and the title crashes at +0x4e9b54a: our most common crash. Their stores below
+  16 MiB of that heap are now skipped in the translated program (a lane guard; only those four programs change).
+  From SandBar-developer (09909814), ported there from ReVIctory (c8e29fa7). Tonight that crash hit one of 3 runs
+  without it and none of 16 with it; Series X with ray tracing 16.0 without, 15.8 with (within the spread).
+- Measured, no gain, left out of this push: a blank-texture hold (Tim-van-Oudheusden d50eae9d / 3849a098: about
+  3,000 uploads held a run, fps and hitches no better), in-place indirect draws prepared one at a time (trees
+  dropping out; Series S with ray tracing 22.1 -> 16.7), the 32 GB memory budget (`VICTORY_RESIDENCY=1`: RAM
+  stayed at about 31 GB), and four stutter switches together (upload-ahead off, the pipeline library saved at
+  the end only, a lock per pipeline name, DirectStorage oldest first: fps even, frames over 250 ms 61 -> 39 but
+  not in every run).
+- Picture on Series S with ray tracing: 2048 textures, 16x filtering, the game's own shadow size and texture
+  sharpness, 3 shadow cascades, medium trees and fog cost nothing measurable (22.1 -> 22.3); the card waits
+  only 1-2 ms a frame there. The settings that cut the title's own work (detail distance, small-object cull,
+  foliage) are what set its frame rate.
+- Playing still runs with all logging off.
 
 ### 2026-12-11 (last updated 01:21 US Eastern)
 
