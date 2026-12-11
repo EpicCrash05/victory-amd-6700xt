@@ -72,6 +72,11 @@ $settings = @{
     # The texture upload pass gets 10 ms a frame (x3 with 1,024+ due) once the world is settled, not 6: on the
     # downtown route with RT, textures due 8,540 -> 1,245 and fps 15.7 -> 16.4 (A-B-B-A sa/sb, 2026-12-06).
     VICTORY_TEXTURE_STAGE_MS = '10'
+    # Refreshes that copy nothing are told so on the refreshing threads from a high-water number per 64 KiB
+    # (watch.rs NEWEST, from ReVIctory PR #443) before the page walk: Series X RT 14.9 vs 13.6 (q2) and 15.8 vs
+    # 14.6 (q3), Series S RT 22.7 vs 22.2 (s2), 2026-12-10. Mode 1 (also in front, on the submitting thread)
+    # lost, 14.0 vs 16.7 (qc). VICTORY_QUICK_CLEAN=0 for the walk alone, as before.
+    VICTORY_QUICK_CLEAN = '2'
 }
 if ($Relay) {
     $settings.VICTORY_RELAY = '2'; $settings.VICTORY_RELAY_COPY = '1'
@@ -160,6 +165,17 @@ if ($Relay -and -not $NoRayTracing -and $Console -eq 'series-x') {
     # (rl2). Not Series S: its thread hardly stands there (1-3 ms), 21.50 against 22.29 (sl). VICTORY_LATE_FILLS=0
     # in -More turns it off.
     if (-not $More.Contains('VICTORY_LATE_FILLS')) { $settings.VICTORY_LATE_FILLS = '2' }
+    # Every stage's root constants ahead of its root views (VICTORY_ROOT_CONSTANTS_FIRST=1, larp 4f8d3968 / #5401),
+    # so the per-draw constants stay in the card's user-data registers instead of being spilled behind the views:
+    # downtown, minutes 4-7, 15.07 -> 16.17 (rs) and 15.23 -> 16.49 (r2) with VICTORY_ROOT_DENY_UNUSED=1 too, the
+    # card waited on ~10 ms a frame instead of 15-25; alone 16.61 against 15.96 for both (r3), so the deny flags stay
+    # off. Not Series S: it hardly waits on the card (~1 ms), 21.7-23.2 either way (rt, rt2). VICTORY_ROOT_CONSTANTS_FIRST=0
+    # in -More turns it off. Not with hardware ray tracing (VICTORY_HW_RT=1): with it on, 2 of 3 HW RT mix runs lost
+    # the device in their first minute (hc: a removal, and a page fault in freed memory with "no host list for a
+    # state prelude"), none of 3 with it off nor any HW RT run before; the cause is not found yet.
+    if (-not $More.Contains('VICTORY_ROOT_CONSTANTS_FIRST') -and $More['VICTORY_HW_RT'] -ne '1') {
+        $settings.VICTORY_ROOT_CONSTANTS_FIRST = '1'
+    }
 } elseif ($More['VICTORY_FSR_FRAMEGEN'] -eq '1' -and $Console -eq 'series-x') {
     # With AMD frame generation (VICTORY_FSR_FRAMEGEN=1, the 4K FSR profile) each thrown-off mesh is shown twice
     # (the generated frame is made from it): at ultra performance 34-63 such frames in four minutes without the

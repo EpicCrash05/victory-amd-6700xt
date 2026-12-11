@@ -480,29 +480,37 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
-        for &(shader, visibility) in &stages {
+        // (`VICTORY_ROOT_CONSTANTS_FIRST=1`, larp 4f8d3968 / #5401: every
+        // stage's user-data constants ahead of all root views, so the hot
+        // per-draw constants stay in the first user-data SGPRs on AMD
+        // instead of landing behind another stage's views.)
+        let hoisted: Vec<Option<(u32, u32)>> = if root_constants_first() {
+            let mut out = Vec::with_capacity(stages.len());
+            for &(shader, visibility) in &stages {
+                let dwords = shader.translated()?.host.user_data_dwords();
+                out.push((dwords > 0).then(|| {
+                    let at = params.len() as u32;
+                    params.push(user_data_param(dwords, visibility));
+                    (at, dwords)
+                }));
+            }
+            out
+        } else {
+            vec![None; stages.len()]
+        };
+        for (k, &(shader, visibility)) in stages.iter().enumerate() {
             let t = &shader.translated()?.host;
             let mut stage = Stage {
                 shader: shader.clone(),
-                user_data: None,
+                user_data: hoisted[k],
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
             };
             let dwords = t.user_data_dwords();
-            if dwords > 0 {
+            if dwords > 0 && hoisted[k].is_none() {
                 stage.user_data = Some((params.len() as u32, dwords));
-                params.push(D3D12_ROOT_PARAMETER1 {
-                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
-                        Constants: D3D12_ROOT_CONSTANTS {
-                            ShaderRegister: 0,
-                            RegisterSpace: USER_DATA_SPACE,
-                            Num32BitValues: dwords,
-                        },
-                    },
-                    ShaderVisibility: visibility,
-                });
+                params.push(user_data_param(dwords, visibility));
             }
             for (slots, kind, out) in [
                 (
@@ -603,7 +611,15 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
-        let (root, root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some()) {
+        // (`VICTORY_ROOT_DENY_UNUSED=1`, larp 4f8d3968: deny root access to
+        // the graphics stages the pipeline does not have.)
+        let deny = if compute.is_some() || !root_deny_unused() {
+            D3D12_ROOT_SIGNATURE_FLAG_NONE
+        } else {
+            let visible: Vec<D3D12_SHADER_VISIBILITY> = stages.iter().map(|&(_, v)| v).collect();
+            denied_stages(&visible)
+        };
+        let (root, root_blob) = match root_signature(&host.device, &params, &samplers, compute.is_some(), deny) {
             Ok(root) => root,
             Err(e) => {
                 tracing::warn!(error = %e, ?shaders, "host root signature refused");
@@ -1075,11 +1091,59 @@ pub(crate) fn runtime_refuses(flags: D3D12_ROOT_SIGNATURE_FLAGS) -> Option<Strin
     }
 }
 
+/// A stage's user-data root constants parameter.
+fn user_data_param(dwords: u32, visibility: D3D12_SHADER_VISIBILITY) -> D3D12_ROOT_PARAMETER1 {
+    D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Constants: D3D12_ROOT_CONSTANTS {
+                ShaderRegister: 0,
+                RegisterSpace: USER_DATA_SPACE,
+                Num32BitValues: dwords,
+            },
+        },
+        ShaderVisibility: visibility,
+    }
+}
+
+/// `VICTORY_ROOT_CONSTANTS_FIRST=1` (off): every stage's user-data root
+/// constants ahead of any root view (larp 4f8d3968, #5401).
+fn root_constants_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_ROOT_CONSTANTS_FIRST").is_ok_and(|v| v == "1"))
+}
+
+/// `VICTORY_ROOT_DENY_UNUSED=1` (off): graphics root signatures deny root
+/// access to the stages their pipeline does not have (larp 4f8d3968).
+fn root_deny_unused() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_ROOT_DENY_UNUSED").is_ok_and(|v| v == "1"))
+}
+
+/// The deny flags for the graphics stages not in `visible` (hull, domain
+/// and amplification are never given parameters of their own).
+fn denied_stages(visible: &[D3D12_SHADER_VISIBILITY]) -> D3D12_ROOT_SIGNATURE_FLAGS {
+    let mut deny = D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS
+        | D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS
+        | D3D12_ROOT_SIGNATURE_FLAG_DENY_AMPLIFICATION_SHADER_ROOT_ACCESS;
+    for (stage, flag) in [
+        (D3D12_SHADER_VISIBILITY_VERTEX, D3D12_ROOT_SIGNATURE_FLAG_DENY_VERTEX_SHADER_ROOT_ACCESS),
+        (D3D12_SHADER_VISIBILITY_MESH, D3D12_ROOT_SIGNATURE_FLAG_DENY_MESH_SHADER_ROOT_ACCESS),
+        (D3D12_SHADER_VISIBILITY_PIXEL, D3D12_ROOT_SIGNATURE_FLAG_DENY_PIXEL_SHADER_ROOT_ACCESS),
+    ] {
+        if !visible.contains(&stage) {
+            deny |= flag;
+        }
+    }
+    deny
+}
+
 fn root_signature(
     device: &ID3D12Device,
     params: &[D3D12_ROOT_PARAMETER1],
     samplers: &[D3D12_STATIC_SAMPLER_DESC],
     compute: bool,
+    deny: D3D12_ROOT_SIGNATURE_FLAGS,
 ) -> windows::core::Result<(ID3D12RootSignature, Vec<u8>)> {
     let input = if compute {
         D3D12_ROOT_SIGNATURE_FLAG_NONE
@@ -1094,7 +1158,7 @@ fn root_signature(
                 pParameters: params.as_ptr(),
                 NumStaticSamplers: samplers.len() as u32,
                 pStaticSamplers: samplers.as_ptr(),
-                Flags: input | DIRECTLY_INDEXED,
+                Flags: input | DIRECTLY_INDEXED | deny,
             },
         },
     };
@@ -1186,7 +1250,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ms = compile(&dxc, dir.path(), MS, "ms_6_5");
         let ps = compile(&dxc, dir.path(), PS, "ps_6_5");
-        let (root, root_blob) = root_signature(&host.device, &[], &[], false).unwrap();
+        let (root, root_blob) = root_signature(&host.device, &[], &[], false, D3D12_ROOT_SIGNATURE_FLAG_NONE).unwrap();
         let mut g = GraphicsState::default();
         // This pipeline has only a color target, with no depth buffer.
         g.depth.DepthEnable = false.into();
@@ -1259,8 +1323,8 @@ mod tests {
             assert_eq!(runtime_refuses(flags), None);
         }
         if sm66 {
-            assert!(root_signature(&host.device, &[], &[], false).is_ok());
-            assert!(root_signature(&host.device, &[], &[], true).is_ok());
+            assert!(root_signature(&host.device, &[], &[], false, D3D12_ROOT_SIGNATURE_FLAG_NONE).is_ok());
+            assert!(root_signature(&host.device, &[], &[], true, D3D12_ROOT_SIGNATURE_FLAG_NONE).is_ok());
         }
     }
 
@@ -1324,7 +1388,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vs = compile(&dxc, dir.path(), VS, "vs_6_5");
         let ps = compile(&dxc, dir.path(), PS, "ps_6_5");
-        let (root, root_blob) = root_signature(&host.device, &[], &[], false).unwrap();
+        let (root, root_blob) = root_signature(&host.device, &[], &[], false, D3D12_ROOT_SIGNATURE_FLAG_NONE).unwrap();
 
         let mut g = GraphicsState::default();
         // WARP can ignore depth bounds with DepthEnable off even when it

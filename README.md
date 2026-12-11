@@ -154,11 +154,15 @@ This is a tree of other people's work with more on top.
 - **[SandBar-developer/VIctory-SandBar](https://github.com/SandBar-developer/VIctory-SandBar)**: late fills,
   adapted here as `VICTORY_LATE_FILLS`; **ballsimulation** (as carried by
   [brendanbell87/VIctory-Neo](https://github.com/brendanbell87/VIctory-Neo)): the lazy compare.
+- **[ilgusmanoff/ReVIctory-RU](https://github.com/ilgusmanoff/ReVIctory-RU)** and ReVIctory PR #443: the
+  quick-clean check (`VICTORY_QUICK_CLEAN`) and the safe-copy routine (`VICTORY_SMALL_COPY_KB`, off).
+- **larp** (the git.gtahub.st larp tree, 4f8d3968 / #5401 by SnakeD): AMD root signatures, adapted here as
+  `VICTORY_ROOT_CONSTANTS_FIRST` and `VICTORY_ROOT_DENY_UNUSED`.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the
   same title behaves under another layer; no code of it is here.
 - This build's changes were made with [Claude Code](https://claude.com/claude-code).
 
-## Status (2026-12-10)
+## Status (2026-12-11)
 
 Tested on one machine: Windows 11, AMD Radeon RX 6700 XT 12 GB (ReBAR on), a
 20-thread CPU, 32 GB RAM, a 1440p monitor.
@@ -166,28 +170,30 @@ Tested on one machine: Windows 11, AMD Radeon RX 6700 XT 12 GB (ReBAR on), a
 Measured on the fixed benchmark route (`VICTORY_BENCH_ROUTE=downtown`) with this push's build, right before it:
 one 7-minute run per preset after a warm-up run, minutes 4-7 averaged, relay on, the launcher's defaults.
 "Lows" is the slowest 5% of the 2-second samples. Single runs vary by about ±15% on this route; the
-"series" column is the average of the interleaved three-run series behind this push's change.
+"series" column is the average of the interleaved three-run series behind this push's changes.
 
 | Preset (`Launcher.cmd`) | fps (status run) | lows | series average | Notes |
 |---|---|---|---|---|
-| Series X, 1440p, ray tracing, **hardware RT mix** | 13.1 | 5.7 | **16.6-17.0** (3 series) | off unless set (mix below); late fills on |
-| Series X, 1440p, ray tracing | **15.5** | 7.4 | 15.4 (13.0 before) | late fills on |
-| Series S, 1080p (FidelityFX), ray tracing | 21.7 | 14.3 | 22.3 | late fills off (no gain there) |
-| Series X, 1440p, no ray tracing | 20.0 | 7.6 | | |
-| Series S, 1080p (FidelityFX), no ray tracing | 24.6 | 18.4 | | |
+| Series X, 1440p, ray tracing, **hardware RT mix** | 15.8 | 1.8 | 16.6-17.0 (before this push) | off unless set (mix below); late fills on; root constants first off |
+| Series X, 1440p, ray tracing | 14.1 | 6.8 | **16.2 / 16.5 / 16.6** (15.1-15.2 without root constants first) | late fills, quick-clean, root constants first |
+| Series S, 1080p (FidelityFX), ray tracing | 22.0 | 13.8 | 22.7 (22.2 without quick-clean) | quick-clean |
+| Series X, 1440p, no ray tracing | 16.4 | 8.1 | **18.5** (16.8 without quick-clean) | quick-clean |
+| Series S, 1080p (FidelityFX), no ray tracing | 22.8 | 12.1 | | quick-clean |
 
-All five status runs finished the route without a crash. The hardware RT mix:
+All five status runs finished the route without a crash. The Series X status runs came in below their
+series (the ray tracing run's first measured minute ran at 10 fps, the hardware RT run had one minute at 9),
+which is within this route's spread; the series are the better guide. The hardware RT mix:
 `VICTORY_HW_RT=1;VICTORY_BVH_BUILDER=0;VICTORY_HW_RT_OVERLAP=1;VICTORY_HW_RT_BLAS_BUDGET_MB=640;VICTORY_HW_RT_COMPACT=1;VICTORY_HW_RT_NO_UPDATE=1;VICTORY_POOL_FULLEST=1;VICTORY_POOL_BLOCK_MB=32;VICTORY_HW_RT_MESHLET_CACHE=0`
 
-Where a frame goes now (Series X with ray tracing, 58-73 ms a frame): the thread that sends the title's work
-no longer stands for most of it (9-22 ms a frame waiting, 31-47 before late fills), and the card is 75-89% busy.
+Where a frame goes now (Series X with ray tracing, 58-80 ms a frame): the thread that sends the title's work
+prepares for 37-43 ms of it, and the card is 72-91% busy.
 
-- Preparing the title's lists takes about 33-40 ms of that thread: some 45-65 MB of game memory copied up
-  to the card (11-15 ms) and the list steps (20-27 ms, of which refreshes 8-12 ms).
-- Page guards that find what the game changed cost about 8-12 ms a frame across threads.
-- On Series S the thread hardly waits (1-2 ms); preparing (~34 ms) and the card (~83% busy) set the frame.
-
-Cutting the preparing work and the card's own cost is the next work.
+- Preparing: some 55-65 MB of game memory copied up to the card (13-15 ms; the cost is per piece, not
+  bandwidth) and the list steps (23-27 ms, of which refreshes 10-12 ms in about 34 joins of the threads).
+- Finding what the game changed: asking Windows 8-9 ms a frame, page guards 15-25 ms across threads.
+- On Series S the thread hardly waits on the card (1-2 ms); preparing (~32 ms) sets the frame.
+- The game uses about 26 GB of RAM on a 32 GB machine, and waits for new memory up to 0.7 s at a time:
+  the next work, with the hitches and the black surfaces while things stream in.
 
 | Area | State |
 |---|---|
@@ -206,6 +212,35 @@ The measurements behind each line, run by run, are in
 One entry per day of work, newest first. The run-by-run measurements are in
 [docs/run-amd-6700xt.md](docs/run-amd-6700xt.md) (and, for `hardware-rt`,
 `docs/hw-ray-tracing-plan.md`).
+
+### 2026-12-11 (last updated 01:21 US Eastern)
+
+- **Refreshes that find nothing new are cut short (`VICTORY_QUICK_CLEAN=2`, on).** Before copying a piece of
+  game memory up to the card, the threads that refresh it now check a table of when each 64 KiB stretch was
+  last written; a stretch nobody wrote since its last copy is skipped without the full check. Of about 7,300
+  refreshes a frame, some 6,000 copied nothing. From ReVIctory PR #443 (as carried by ilgusmanoff/ReVIctory-RU).
+  Downtown route, minutes 4-7, three interleaved runs per setup:
+
+  | Preset | without | with `VICTORY_QUICK_CLEAN=2` |
+  |---|---|---|
+  | Series X, ray tracing | 13.6 / 14.6 | **14.9 / 15.8** (two series) |
+  | Series S, ray tracing | 22.2 | **22.7** |
+  | Series X, no ray tracing | 16.8 | **18.5** |
+
+  A first mode that checked on the sending thread itself (`=1`) was slower (14.0 against 16.7).
+- **Root constants first on Series X with ray tracing (`VICTORY_ROOT_CONSTANTS_FIRST=1`).** Each pipeline's
+  per-draw constants now come before its root views in the root signature, so AMD's driver keeps them in the
+  card's registers instead of spilling them to memory behind the views. Ported from larp (4f8d3968, #5401).
+  Series X with ray tracing: 15.1 -> 16.2 and 15.2 -> 16.5 (two series), 16.6 in a third; the time waiting on
+  the card fell from 15-25 ms a frame to about 10. Not on Series S (it hardly waits on the card: 21.7-23.2
+  either way). Not with hardware ray tracing: 2 of 3 hardware RT runs with it lost the device in their first
+  minute, none without, so play-amd.ps1 leaves it off when `VICTORY_HW_RT=1`. Its companion,
+  `VICTORY_ROOT_DENY_UNUSED=1` (deny root access to unused stages), added nothing and stays off.
+- Measured, no gain, left off: ReVIctory-RU's copy routine with SSE2 / AVX2 paths (`VICTORY_SMALL_COPY_KB`,
+  `VICTORY_COPY_AVX2`: copies took the same 12-15 ms; their cost is per piece), one thread wake-up for textures
+  and refreshes together (`VICTORY_ONE_SPAWN`), and the title's small-object cull 2.0 with detail distance 0.6
+  (15.5 either way).
+- Playing still runs with all logging off.
 
 ### 2026-12-10 (last updated 08:37 US Eastern)
 

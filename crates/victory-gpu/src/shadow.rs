@@ -4669,6 +4669,9 @@ impl Shadow {
         if self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from) {
             return clean_gaps() && self.nothing_new_in_gaps(from, to, false);
         }
+        if crate::watch::quick_clean() && crate::watch::nothing_new_quick(from, to, self.ranged(from, to)) {
+            return true;
+        }
         if crate::watch::clean_stamp() {
             return self.nothing_new_stamped(from, to);
         }
@@ -4724,7 +4727,7 @@ impl Shadow {
     /// exact look is needed, or the switch is off). Cheap: for the submitting
     /// thread, before any thread is woken.
     pub(crate) fn stamped_clean(&self, address: usize, len: usize) -> bool {
-        if !crate::watch::clean_stamp() {
+        if !crate::watch::clean_stamp() && !crate::watch::quick_front() {
             return false;
         }
         if self.place.is_some() {
@@ -4739,7 +4742,15 @@ impl Shadow {
             return false;
         }
         if self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(a, e)| a < to && e > from) {
-            return clean_gaps() && self.nothing_new_in_gaps(from, to, true);
+            return crate::watch::clean_stamp() && clean_gaps() && self.nothing_new_in_gaps(from, to, true);
+        }
+        // (`VICTORY_QUICK_CLEAN=1`: every note there at or below the asking
+        // the range was last taken whole at.)
+        if crate::watch::quick_front() && crate::watch::nothing_new_quick(from, to, self.ranged(from, to)) {
+            return true;
+        }
+        if !crate::watch::clean_stamp() {
+            return false;
         }
         let stamp = *self.clean.lock().unwrap_or_else(|e| e.into_inner());
         let clean = crate::watch::stamp_says_clean(from, to, stamp);

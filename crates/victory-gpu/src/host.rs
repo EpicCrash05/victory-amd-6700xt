@@ -10281,6 +10281,12 @@ fn split_line(frames: f64) {
         h[2],
         aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
     );
+    if crate::watch::quick_clean() {
+        tracing::info!(
+            "refreshes answered quickly per frame (VICTORY_QUICK_CLEAN=1): {:.0}",
+            crate::watch::QUICK_SAID.swap(0, Ordering::Relaxed) as f64 / frames,
+        );
+    }
     if crate::watch::clean_stamp() {
         let st = crate::shadow::stamp_counts().map(|n| n as f64 / frames);
         tracing::info!(
@@ -10771,6 +10777,13 @@ fn wide_textures() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_WIDE_TEXTURES").is_none_or(|v| v != "0") && wide_refresh())
 }
 
+/// Textures due and the copies' refreshes in one waking of the threads
+/// (`VICTORY_ONE_SPAWN=1`, off by default), see `flush`.
+fn one_spawn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ONE_SPAWN").is_some_and(|v| v == "1"))
+}
+
 impl Batch {
     fn add(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: usize, len: usize) {
         let end = address + len;
@@ -10960,7 +10973,7 @@ impl Batch {
             spans.retain(|(shadow, from, to)| !shadow.nothing_new(*from, *to - *from));
             #[cfg(feature = "diagnostics")]
             FLUSHES[2].fetch_add((all - spans.len()) as u64, Ordering::Relaxed);
-        } else if crate::watch::clean_stamp() {
+        } else if crate::watch::clean_stamp() || crate::watch::quick_front() {
             // (`VICTORY_CLEAN_STAMP=1`: those their copy's stamp answers,
             // here, before any thread is woken; the rest on the threads.)
             let _known = crate::timeline::span("refreshes in front: those stamped clean");
@@ -11099,9 +11112,18 @@ impl Batch {
     }
 
     fn flush(&mut self) {
-        self.refresh_textures();
+        // (`VICTORY_ONE_SPAWN=1`: the textures due go with the copies'
+        // refreshes, one waking of the threads instead of two, when those go
+        // to the threads; otherwise on their own, behind.)
+        let join = one_spawn() && wide_textures();
+        if !join {
+            self.refresh_textures();
+        }
         self.index.clear();
         if self.refreshes.is_empty() {
+            if join {
+                self.refresh_textures();
+            }
             return;
         }
         let _flush_timed = stages::sub(stages::FLUSH);
@@ -11109,6 +11131,9 @@ impl Batch {
         let (began, all) = (std::time::Instant::now(), self.refreshes.len());
         let _flush = crate::timeline::span("refreshes of copies");
         self.flush_all();
+        if join && !self.due.is_empty() {
+            self.refresh_textures();
+        }
         #[cfg(feature = "diagnostics")]
         {
             SPLIT[6].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -11134,7 +11159,7 @@ impl Batch {
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             FLUSHES[2].fetch_add((all - self.refreshes.len()) as u64, Ordering::Relaxed);
-        } else if light && crate::watch::clean_stamp() {
+        } else if light && (crate::watch::clean_stamp() || crate::watch::quick_front()) {
             // (`VICTORY_CLEAN_STAMP=1`: those their copy's stamp answers,
             // here, before any thread is woken; the rest on the threads.)
             let started = std::time::Instant::now();
@@ -11170,7 +11195,16 @@ impl Batch {
             if light {
                 // A number to a free thread, not a job to each copy.
                 let refreshes = std::mem::take(&mut self.refreshes);
-                crate::shadow::wide_each(refreshes.len(), move |i| {
+                // (`VICTORY_ONE_SPAWN=1`: the textures due first, in the same
+                // waking; their time is then the threads' sum.)
+                let due = if one_spawn() && wide_textures() { std::mem::take(&mut self.due) } else { Vec::new() };
+                let textures = due.len();
+                crate::shadow::wide_each(textures + refreshes.len(), move |i| {
+                    if i < textures {
+                        due[i].refresh();
+                        return;
+                    }
+                    let i = i - textures;
                     let (shadow, from, to) = &refreshes[i];
                     if (refreshes.len() > FEW || beside) && shadow.nothing_new(*from, *to - *from) {
                         #[cfg(feature = "diagnostics")]

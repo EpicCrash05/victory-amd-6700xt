@@ -67,6 +67,8 @@ impl Shard {
     /// (renderer port #7) another asking with a higher number may have
     /// noted it first.
     fn note(&mut self, page: usize, parts: u16, now: u64) -> u64 {
+        // The bound first: whoever reads the note finds it raised already.
+        newest_raise(page, now);
         let before = self.written.get(&page).copied().unwrap_or(0);
         self.written.insert(page, before.max(now));
         // Every note of the journal comes here: the copies' stamps see it.
@@ -1455,6 +1457,91 @@ pub(crate) fn nothing_new(start: usize, end: usize, base: usize, copied: &[u64],
 /// Off with renderer port #7, even if only asked for by an A/B switch: notes
 /// are then made shared, and one with a lower number may still be under way
 /// when another's is in the table.
+/// Pages ([`PAGE`]) of a bucket of [`NEWEST`]: 16 of 4 KiB, 64 KiB.
+const NEWEST_SHIFT: u32 = 4;
+/// Buckets of [`NEWEST`]: 4 MiB of table, 32 GiB of addresses before two
+/// places share one (which only makes the bound looser).
+const NEWEST_BUCKETS: usize = 1 << 19;
+/// Ranges of more buckets than this (64 MiB) are not looked at quickly.
+const NEWEST_MOST: usize = 1024;
+
+/// Per bucket of 64 KiB of addresses (direct-mapped): a number at or above
+/// the newest note of any page in it. Raised before a note goes in
+/// ([`Shard::note`], which every note passes), never lowered. Lets
+/// [`nothing_new_quick`] say "nothing new" for a range taken whole without
+/// walking its pages and their notes, with the walk's own answer: a range
+/// whose every note is at or below the asking it was taken whole at.
+/// Ported from ReVIctory-RU (ReVIctory PR #443 c3/c4, `VICTORY_QUICK_CLEAN`).
+static NEWEST: [std::sync::atomic::AtomicU64; NEWEST_BUCKETS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; NEWEST_BUCKETS];
+
+fn newest_raise(page: usize, now: u64) {
+    if quick_clean() {
+        NEWEST[(page >> NEWEST_SHIFT) & (NEWEST_BUCKETS - 1)].fetch_max(now, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// A number at or above the newest note of pages `[first, last)`; `None` if
+/// the range has too many buckets to look at.
+fn newest_in(first: usize, last: usize) -> Option<u64> {
+    if first >= last {
+        return Some(0);
+    }
+    let (a, b) = (first >> NEWEST_SHIFT, (last - 1) >> NEWEST_SHIFT);
+    if b - a >= NEWEST_MOST {
+        return None;
+    }
+    Some((a..=b).map(|k| NEWEST[k & (NEWEST_BUCKETS - 1)].load(std::sync::atomic::Ordering::Acquire)).max().unwrap_or(0))
+}
+
+/// Whether refreshes that copy nothing are told so from [`NEWEST`] before
+/// any thread is woken and before the page walk (`VICTORY_QUICK_CLEAN=1`;
+/// off by default; read once, before the first note). `=2`: only in the
+/// page walk's place on the refreshing threads, not in front of them on the
+/// submitting thread (series qc: in front, 14.0 fps against 16.7).
+pub(crate) fn quick_clean() -> bool {
+    quick_mode() != 0
+}
+
+fn quick_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("VICTORY_QUICK_CLEAN").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
+}
+
+/// [`quick_clean`] in front of the threads too (`VICTORY_QUICK_CLEAN=1`).
+pub(crate) fn quick_front() -> bool {
+    quick_mode() == 1
+}
+
+/// Refreshes [`nothing_new_quick`] answered, since the frame line took them.
+pub(crate) static QUICK_SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether nothing of `[start, end)` was written after asking `ranged` (a
+/// range holding it was taken whole then; nonzero), as far as the
+/// submission's asking or the blocks' bits know: [`nothing_new`]'s answer
+/// where it is quickly known to be yes; `false` when it is not.
+pub(crate) fn nothing_new_quick(start: usize, end: usize, ranged: u64) -> bool {
+    if ranged == 0 || !quick_clean() {
+        return false;
+    }
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let Some(newest) = newest_in(first, last) else {
+        return false;
+    };
+    if newest > ranged {
+        return false;
+    }
+    if !published(start, end) && !journal().ahead.holds(first, last) {
+        return false;
+    }
+    QUICK_SAID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
 pub(crate) fn clean_stamp() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {

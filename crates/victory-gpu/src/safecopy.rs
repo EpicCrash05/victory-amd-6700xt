@@ -18,7 +18,9 @@ std::arch::global_asm!(
     ".globl victory_safe_copy_at",
     ".globl victory_safe_copy_after",
     ".globl victory_safe_copy_failed",
-    // rcx destination, rdx source, r8 bytes; eax: whether all were copied.
+    // rcx destination, rdx source, r8 bytes, r9 the small-copy limit
+    // ([`small_copy`]), the fifth argument whether the large copies go by
+    // 128-byte AVX2 moves (1) or `rep movsb` (0); eax: whether all were copied.
     // A leaf that leaves the stack alone (the two registers it must give
     // back are kept in volatile ones), so a stack walk through it works.
     "victory_safe_copy:",
@@ -28,6 +30,119 @@ std::arch::global_asm!(
     "mov rsi, rdx",
     "mov rcx, r8",
     "victory_safe_copy_at:",
+    // Under the limit ([`small_copy`]): 32-byte SSE2 moves, then 8-byte ones
+    // and single bytes, all inside the fault range, so a fault leaves through
+    // the failing exit as one in `rep movsb` does. `rep movsb` starts slowly
+    // on Zen 2: 256-byte pieces went 3.9-6.0 GB/s against memcpy's 15-16 GB/s
+    // (Darner's copy_costs on a Ryzen 7 3700X); from 4 KiB it is as fast as
+    // anything (memory bound).
+    "cmp rcx, r9",
+    "jae 20f",
+    "cmp rcx, 32",
+    "jb 13f",
+    "12:",
+    "movdqu xmm0, xmmword ptr [rsi]",
+    "movdqu xmm1, xmmword ptr [rsi + 16]",
+    "movdqu xmmword ptr [rdi], xmm0",
+    "movdqu xmmword ptr [rdi + 16], xmm1",
+    "add rsi, 32",
+    "add rdi, 32",
+    "sub rcx, 32",
+    "cmp rcx, 32",
+    "jae 12b",
+    "13:",
+    "cmp rcx, 8",
+    "jb 15f",
+    "14:",
+    "mov rax, qword ptr [rsi]",
+    "mov qword ptr [rdi], rax",
+    "add rsi, 8",
+    "add rdi, 8",
+    "sub rcx, 8",
+    "cmp rcx, 8",
+    "jae 14b",
+    "15:",
+    "test rcx, rcx",
+    "jz victory_safe_copy_after",
+    "16:",
+    "mov al, byte ptr [rsi]",
+    "mov byte ptr [rdi], al",
+    "inc rsi",
+    "inc rdi",
+    "dec rcx",
+    "jnz 16b",
+    "jmp victory_safe_copy_after",
+    // The rest ([`small_copy`]'s limit or more): 128-byte AVX2 moves when
+    // [`avx_large_copy_for`] asks for them (`VICTORY_COPY_AVX2` and a
+    // write-combined destination, larp #3568: into write-combined upload
+    // memory `rep movsb` reaches ~5 GB/s on Zen 4/5 where these reach
+    // 35-55 GB/s), `rep movsb` otherwise.
+    "20:",
+    "cmp qword ptr [rsp + 40], 0",
+    "je 17f",
+    "cmp rcx, 128",
+    "jb 22f",
+    // Align the destination to 32 bytes with an unaligned 32-byte head.
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymmword ptr [rdi], ymm0",
+    "mov rax, rdi",
+    "and rax, 31",
+    "mov r9, 32",
+    "sub r9, rax",
+    "add rsi, r9",
+    "add rdi, r9",
+    "sub rcx, r9",
+    "cmp rcx, 128",
+    "jb 22f",
+    ".p2align 4",
+    "21:",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymm1, ymmword ptr [rsi + 32]",
+    "vmovdqu ymm2, ymmword ptr [rsi + 64]",
+    "vmovdqu ymm3, ymmword ptr [rsi + 96]",
+    "vmovdqa ymmword ptr [rdi], ymm0",
+    "vmovdqa ymmword ptr [rdi + 32], ymm1",
+    "vmovdqa ymmword ptr [rdi + 64], ymm2",
+    "vmovdqa ymmword ptr [rdi + 96], ymm3",
+    "add rsi, 128",
+    "add rdi, 128",
+    "sub rcx, 128",
+    "cmp rcx, 128",
+    "jae 21b",
+    "22:",
+    "cmp rcx, 32",
+    "jb 23f",
+    "vmovdqu ymm0, ymmword ptr [rsi]",
+    "vmovdqu ymmword ptr [rdi], ymm0",
+    "add rsi, 32",
+    "add rdi, 32",
+    "sub rcx, 32",
+    "jmp 22b",
+    "23:",
+    "cmp rcx, 8",
+    "jb 25f",
+    "24:",
+    "mov rax, qword ptr [rsi]",
+    "mov qword ptr [rdi], rax",
+    "add rsi, 8",
+    "add rdi, 8",
+    "sub rcx, 8",
+    "cmp rcx, 8",
+    "jae 24b",
+    "25:",
+    "test rcx, rcx",
+    "jz 26f",
+    "27:",
+    "mov al, byte ptr [rsi]",
+    "mov byte ptr [rdi], al",
+    "inc rsi",
+    "inc rdi",
+    "dec rcx",
+    "jnz 27b",
+    "26:",
+    "vzeroupper",
+    "jmp victory_safe_copy_after",
+    "17:",
     "rep movsb",
     "victory_safe_copy_after:",
     "mov eax, 1",
@@ -35,6 +150,9 @@ std::arch::global_asm!(
     "mov rdi, r11",
     "ret",
     "victory_safe_copy_failed:",
+    // A fault can be taken inside the AVX2 loop: leave the upper halves clean,
+    // as the successful exit does.
+    "vzeroupper",
     "xor eax, eax",
     "mov rsi, r10",
     "mov rdi, r11",
@@ -174,7 +292,7 @@ std::arch::global_asm!(
 );
 
 unsafe extern "system" {
-    fn victory_safe_copy(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    fn victory_safe_copy(dst: *mut u8, src: *const u8, len: usize, small: usize, avx: usize) -> u32;
     fn victory_safe_copy_at();
     fn victory_safe_copy_after();
     fn victory_safe_copy_failed();
@@ -398,7 +516,30 @@ pub(crate) fn on() -> bool {
 pub(crate) unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
     // SAFETY: a fault on either side leaves through the failing exit
     // ([`failing_exit`]); the rest is the caller's.
-    unsafe { victory_safe_copy(dst, src, len) != 0 }
+    unsafe { victory_safe_copy(dst, src, len, small_copy(), usize::from(avx_copy())) != 0 }
+}
+
+/// Whether copies at or above [`small_copy`]'s limit go by 128-byte AVX2
+/// moves instead of `rep movsb` (`VICTORY_COPY_AVX2=1`; off by default).
+/// Ported from ReVIctory-RU v63 (ReVIctory PR #464, after larp #3568), which
+/// takes them only into write-combined memory; here the copies' far side is
+/// write-back memory (`VICTORY_SHARED_WC` off), so this is for measuring.
+fn avx_copy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_COPY_AVX2").is_some_and(|v| v == "1"))
+}
+
+/// Copies under this many bytes go by SSE2 moves, the rest by `rep movsb`
+/// or [`avx_copy`] (`VICTORY_SMALL_COPY_KB=<KiB>`, at least 1; unset or `0`:
+/// all by `rep movsb`, as before). Darner measured `rep movsb` copying
+/// 256-byte pieces at 3.9-6.0 GB/s against a plain memcpy's 15-16 GB/s on a
+/// Ryzen 7 3700X, alike from 4 KiB; ReVIctory-RU defaults it to 1 KiB.
+fn small_copy() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| match std::env::var("VICTORY_SMALL_COPY_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        None | Some(0) => 0,
+        Some(kib) => kib.saturating_mul(1024),
+    })
 }
 
 /// For the fault handler: where a fault at instruction `at` is to go on, if
